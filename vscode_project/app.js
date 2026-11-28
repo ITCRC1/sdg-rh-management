@@ -10163,6 +10163,33 @@ function parsearHorasDecimal(v){
   return isNaN(n) ? 0 : n;
 }
 
+// Hora de RELOJ (entrada/salida real, no una duración como "8:30" = 8h30) que
+// algunos archivos traen en 24h ("19:00") y otros en 12h con AM/PM ("7:00 PM",
+// "07:00 a. m."). parsearHorasDecimal no distingue esto: la usa para
+// DURACIONES, así que ante "7:00 PM" cae al respaldo parseFloat, que lee solo
+// el "7" inicial y se detiene en los ":" — "7:00 AM" y "7:00 PM" dan ambos 7,
+// sin aplicar nunca el PM. Un turno con entrada en la mañana (AM) y salida en
+// la tarde (PM) terminaba con salidaDec - entradaDec en 0 o negativo, y la
+// fila completa se descartaba en silencio (ver guardarFilasHorasExtra) — así
+// se "perdían" horas que el archivo sí traía. Devuelve NaN si no se pudo leer
+// (en vez de 0) para que quien llama decida qué hacer, en vez de confundir un
+// formato no reconocido con "0 horas" reales.
+function parsearHoraRelojDecimal(v){
+  if (v === null || v === undefined || v === "") return NaN;
+  if (typeof v === "number") return v;
+  const s = String(v).trim();
+  const m12 = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([ap])\.?\s*m\.?$/i.exec(s);
+  if (m12){
+    let hh = parseInt(m12[1], 10) % 12;
+    if (/p/i.test(m12[4])) hh += 12;
+    return hh + parseInt(m12[2], 10) / 60;
+  }
+  const h24 = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (h24) return parseInt(h24[1], 10) + parseInt(h24[2], 10) / 60;
+  const n = parseFloat(s.replace(",", "."));
+  return isNaN(n) ? NaN : n;
+}
+
 // Reportes de marcación en PDF: una línea por marca ("Nº de Empleado
 // Nombre Completo Fecha Tipo grabación"), sin distinguir entrada de
 // salida — cada fila es solo "Ingreso/Salida" o "Entrada/Salida" (dos
@@ -10735,9 +10762,22 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
     } else if (!cols.horasExtra && cols.entrada && cols.salida){
       const entradaRaw = String(row[cols.entrada] ?? "").trim();
       const salidaRaw = String(row[cols.salida] ?? "").trim();
-      const entradaDec = parsearHorasDecimal(entradaRaw);
-      const salidaDec = parsearHorasDecimal(salidaRaw);
-      horasTrabajadas = salidaDec - entradaDec;
+      const entradaDec = parsearHoraRelojDecimal(entradaRaw);
+      const salidaDec = parsearHoraRelojDecimal(salidaRaw);
+      horasTrabajadas = (isNaN(entradaDec) || isNaN(salidaDec)) ? 0 : salidaDec - entradaDec;
+      // Turno nocturno (típico de los puestos de seguridad/guardas, ver
+      // esPuestoDeSeguridad): la salida cae en la madrugada del día
+      // siguiente, así que en reloj de 24h da un número MENOR que la
+      // entrada (ej. entrada "10:00 PM" = 22, salida "6:00 AM" = 6) y la
+      // resta sale negativa — se suma 24h antes de descartar la fila, igual
+      // que ya hace paresCronologicos más arriba para los eventos sueltos
+      // del reloj marcador. Un resultado todavía negativo, o mayor a 16h
+      // tras sumar el día, es más probable que sea un dato mal leído que un
+      // turno real, así que esos casos se dejan tal cual (fila descartada).
+      if (horasTrabajadas <= 0){
+        const cruzandoMedianoche = horasTrabajadas + 24;
+        if (cruzandoMedianoche > 0 && cruzandoMedianoche <= 16) horasTrabajadas = cruzandoMedianoche;
+      }
       if (horasTrabajadas > 0){
         marcasFila = [{ entrada: entradaRaw, salida: salidaRaw }];
         const partido = minutosDiurnosYNocturnosPorHorarioSinFecha(entradaDec, horasTrabajadas);
