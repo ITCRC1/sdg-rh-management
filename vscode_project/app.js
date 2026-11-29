@@ -13720,7 +13720,7 @@ async function renderHorasExtrasPanel(){
             ${esDiaDeAusencia ? `<div style="margin-top:3px;">Este día está marcado como ${escapeHtml((TIPOS_DIA_HORARIO[r.TIPO_DIA] || {}).label || r.TIPO_DIA)} — si en realidad trabajó, reclasificalo y después corregí las fechas de su solicitud en "✅ Días libres y vacaciones otorgados" para liberarle ese día del saldo.</div>` : ""}
             ${puedeEditar ? `<div style="margin-top:3px; display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="descartarAlertaMarcasNuevas('${keyEsc}')">✔️ Revisado, quitar aviso</button>
-              <button class="btn" style="padding:2px 7px; font-size:10px;" onclick="reclasificarAlertaMarcasNuevasComoLaboral('${keyEsc}')">🔁 Era un día trabajado — reclasificar</button>
+              ${esDiaDeAusencia ? `<button class="btn" style="padding:2px 7px; font-size:10px;" onclick="reclasificarAlertaMarcasNuevasComoLaboral('${keyEsc}')">🔁 Era un día trabajado — reclasificar</button>` : ""}
             </div>` : ""}
           </div>`
         : "";
@@ -13890,9 +13890,15 @@ async function renderHorasExtrasPanel(){
         </div></div>`;
         if (puedeEditar){
           const keysJson = escapeHtml(JSON.stringify(keysAlertaSel));
+          // "Reclasificar" solo sirve (y solo se ofrece) para los días que
+          // quedaron decididos como ausencia/vacaciones/día libre/permiso sin
+          // goce/día de viaje — un día ya aprobado como "laboral" no entra acá
+          // (ver esDiaDeAusencia más arriba, mismo criterio fila por fila).
+          const diasReclasificablesSel = diasAlertaSel.filter(d => d.TIPO_DIA === "vacaciones" || d.TIPO_DIA === "dia_libre" || d.TIPO_DIA === "permiso_sin_goce" || d.TIPO_DIA === "dia_viaje");
+          const keysReclasificarJson = escapeHtml(JSON.stringify(diasReclasificablesSel.map(d => d.key)));
           html += `<div class="catalog-toolbar" style="margin-bottom:10px;">
             <button class="btn primary" onclick="descartarAlertaMarcasNuevasGrupo(JSON.parse(this.dataset.keys))" data-keys='${keysJson}'>✔️ Revisado, quitar aviso en los ${diasAlertaSel.length} día(s)</button>
-            <button class="btn" onclick="reclasificarAlertaMarcasNuevasComoLaboralGrupo(JSON.parse(this.dataset.keys))" data-keys='${keysJson}'>🔁 Era(n) día(s) trabajado(s) — reclasificar los ${diasAlertaSel.length} día(s)</button>
+            ${diasReclasificablesSel.length ? `<button class="btn" onclick="reclasificarAlertaMarcasNuevasComoLaboralGrupo(JSON.parse(this.dataset.keys))" data-keys='${keysReclasificarJson}'>🔁 Era(n) día(s) trabajado(s) — reclasificar los ${diasReclasificablesSel.length} día(s)</button>` : ""}
           </div>`;
         }
         html += diasAlertaSel.map(renderFilaHorasExtra).join("");
@@ -14382,12 +14388,22 @@ async function descartarAlertasMarcasNuevasAntesDe(){
 // para que jefatura/gerencia confirme que ya lo revisó. Si de verdad hay
 // que recalcular las horas con las marcas nuevas, la corrección se hace
 // aparte (editando el campo de horas, o "↩️ Reabrir" si está rechazado).
+// IMPORTANTE: también actualiza MARCAS con las marcas frescas del reloj
+// (las que venían en ALERTA_MARCAS_NUEVAS_MARCAS) — si solo se borrara el
+// aviso y MARCAS se quedara con las viejas, la próxima sincronización
+// (cada 5 minutos, ver reloj-sync.js) vuelve a comparar el reloj contra esas
+// MARCAS desactualizadas, encuentra la MISMA diferencia otra vez y prende el
+// aviso de nuevo — así "Revisado, quitar aviso" nunca se quedaba quitado de
+// verdad para un día con marcas que ya no iban a cambiar más.
 async function descartarAlertaMarcasNuevas(key){
   if (!window.sdgApi.puedeEditar()) return;
   try{
     const r = await window.storage.get(key, false);
     const v = r && r.value ? JSON.parse(r.value) : null;
     if (!v) return;
+    if (Array.isArray(v.ALERTA_MARCAS_NUEVAS_MARCAS) && v.ALERTA_MARCAS_NUEVAS_MARCAS.length){
+      v.MARCAS = v.ALERTA_MARCAS_NUEVAS_MARCAS;
+    }
     delete v.ALERTA_MARCAS_NUEVAS;
     delete v.ALERTA_MARCAS_NUEVAS_DETALLE;
     delete v.ALERTA_MARCAS_NUEVAS_EN;
@@ -14410,6 +14426,9 @@ async function descartarAlertaMarcasNuevasGrupo(keys){
       const r = await window.storage.get(key, false);
       const v = r && r.value ? JSON.parse(r.value) : null;
       if (!v) continue;
+      if (Array.isArray(v.ALERTA_MARCAS_NUEVAS_MARCAS) && v.ALERTA_MARCAS_NUEVAS_MARCAS.length){
+        v.MARCAS = v.ALERTA_MARCAS_NUEVAS_MARCAS;
+      }
       delete v.ALERTA_MARCAS_NUEVAS;
       delete v.ALERTA_MARCAS_NUEVAS_DETALLE;
       delete v.ALERTA_MARCAS_NUEVAS_EN;
