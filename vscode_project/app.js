@@ -27581,7 +27581,10 @@ async function renderArchivoList(){
       panel.innerHTML = `<div class="empty-state">No hay empleados archivados todavía. Cuando archives una salida desde Empleados, aparecerá aquí.</div>`;
       return;
     }
-    const buscadorHtml = `<div class="field" style="margin-bottom:10px;">
+    const buscadorHtml = `<div class="catalog-toolbar" style="margin-bottom:10px;">
+      <button class="btn" onclick="abrirModalEliminadosRecientes()">🗑️ Ver documentos eliminados</button>
+    </div>
+    <div class="field" style="margin-bottom:10px;">
       <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto o cédula…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
     </div>`;
     const archivadosFiltrados = archivoSearchTerm
@@ -27623,6 +27626,88 @@ async function renderArchivoList(){
     }).join("");
   }catch(e){ panel.innerHTML = `<div class="empty-state">No hay empleados archivados todavía.</div>`; }
   finally{ requestAnimationFrame(() => window.scrollTo(0, _scrollY)); }
+}
+
+// Trae la última versión guardada de una clave vía /api/historial — para una
+// clave eliminada, esa última versión ES el contenido con el que se borró
+// (el borrado es lógico, solo marca eliminado_en, ver DELETE /api/datos en
+// rutas-datos.js), así que sirve tanto para mostrar el detalle como para
+// restaurarlo.
+async function _ultimaVersionDeClave(clave){
+  const r = await window.sdgApi.historial(clave, 1);
+  return (r && r.versiones && r.versiones[0]) || null;
+}
+
+// "¿Dónde quedó lo que se eliminó?" — ver /api/historial (documentos_historial,
+// acción 'eliminar'): nada se borra de verdad nunca, así que esto no depende
+// de recordar la clave exacta de nada. Lista las eliminaciones recientes de
+// TODA la propiedad (empleados, contratos, puestos...), no solo empleados —
+// vive en Archivo porque es el lugar natural donde alguien ya está buscando
+// "¿qué pasó con esto?", pero no se limita a fichas de empleado.
+async function abrirModalEliminadosRecientes(){
+  const body = document.getElementById("modal-incompletos-body");
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "🗑️ Eliminados recientemente";
+  body.innerHTML = `<div class="empty-state">Cargando…</div>`;
+  document.getElementById("modal-incompletos").classList.add("open");
+  try{
+    const r = await window.sdgApi.historial(null, 500);
+    const actividad = (r && r.actividad) || [];
+    const eliminados = actividad.filter(f => f.accion === "eliminar");
+    if (!eliminados.length){
+      body.innerHTML = `<div class="empty-state">No hay eliminaciones entre las últimas 500 acciones de esta propiedad.</div>`;
+      return;
+    }
+    const puedeEditar = window.sdgApi.puedeEditar();
+    const filas = await Promise.all(eliminados.map(async f => {
+      let resumen = "";
+      try{
+        const v = await _ultimaVersionDeClave(f.clave);
+        const val = v && v.valor ? JSON.parse(v.valor) : null;
+        if (val){
+          if (f.clave.startsWith(CATALOGS.empleados.prefix)){
+            resumen = [nombreCompletoEmpleado(val), val.IDENTIFICACION_EMP, val.DEPARTAMENTO_EMP].filter(Boolean).join(" · ");
+          } else if (f.clave.startsWith("contrato:")){
+            resumen = [val.NOMBRE_TRABAJADOR, val.PUESTO].filter(Boolean).join(" · ");
+          } else if (f.clave.startsWith(CATALOGS.puestos.prefix)){
+            resumen = val.PUESTO || "";
+          } else if (f.clave.startsWith(CATALOGS.empresas.prefix)){
+            resumen = val.EMPRESA || "";
+          }
+        }
+      }catch(e){ /* sin detalle legible: se muestra solo la clave */ }
+      return { f, resumen };
+    }));
+    body.innerHTML = filas.map(({ f, resumen }) => {
+      const quien = f.actor_nombre || (f.actor_email || "").split("@")[0] || "—";
+      const cuando = f.creado_en ? new Date(f.creado_en).toLocaleString("es-CR") : "—";
+      const claveJsEsc = f.clave.replace(/'/g, "\\'");
+      return `<div class="catalog-item">
+        <div class="row1"><div class="info">
+          <div class="name">${escapeHtml(resumen || etiquetaClaveActividad(f.clave))}</div>
+          <div class="meta">${escapeHtml(etiquetaClaveActividad(f.clave))} · eliminado por ${escapeHtml(quien)} · ${escapeHtml(cuando)}</div>
+        </div>
+        ${puedeEditar ? `<div class="actions"><button onclick="restaurarDocumentoEliminado('${claveJsEsc}')">♻️ Restaurar</button></div>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+  }catch(e){ body.innerHTML = `<div class="empty-state">No se pudo cargar: ${escapeHtml(e.message || "")}</div>`; }
+}
+
+// Restaura exactamente el contenido con el que una clave quedó eliminada —
+// un simple PUT con ese mismo valor alcanza: el servidor limpia eliminado_en
+// solo en cualquier escritura (ver ON CONFLICT ... eliminado_en = NULL en
+// rutas-datos.js), no hace falta un endpoint de "undelete" aparte.
+async function restaurarDocumentoEliminado(clave){
+  if (!window.sdgApi.puedeEditar()) return;
+  if (!confirm("¿Restaurar este registro tal como estaba antes de eliminarse?")) return;
+  try{
+    const v = await _ultimaVersionDeClave(clave);
+    if (!v || !v.valor){ statusMsg("No se encontró el contenido para restaurar.", false); return; }
+    await window.storage.set(clave, v.valor);
+    statusMsg("Restaurado.", true);
+    abrirModalEliminadosRecientes();
+    if (clave.startsWith(CATALOGS.empleados.prefix)) renderArchivoList();
+  }catch(e){ statusMsg("No se pudo restaurar: " + e.message, false); }
 }
 
 async function descargarContrato(key){
