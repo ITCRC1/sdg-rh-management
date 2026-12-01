@@ -15502,6 +15502,7 @@ function showToast(txt, ok, actionFn, actionLabel){
 let contractsSearchTerm = "";
 let contractsSortMode = "recientes"; // "recientes" | "nombre"
 let empleadosSearchTerm = "";
+let archivoSearchTerm = "";
 let puestosSearchTerm = "";
 let empleadosOrden = "nombre_asc"; // nombre_asc | nombre_desc | fecha_reciente | fecha_antigua
 let empleadosFiltroContrato = "todos"; // todos | con | sin
@@ -15553,6 +15554,15 @@ const _renderEmpleadosBuscadoDebounced = debounce(async function(){
 function filtrarEmpleadosInput(val){
   empleadosSearchTerm = val.toLowerCase();
   _renderEmpleadosBuscadoDebounced();
+}
+
+const _renderArchivoBuscadoDebounced = debounce(async function(){
+  await renderArchivoList();
+  restaurarFocoBusqueda("archivo-search");
+}, 350);
+function filtrarArchivoInput(val){
+  archivoSearchTerm = val.toLowerCase();
+  _renderArchivoBuscadoDebounced();
 }
 
 const _renderPuestosBuscadoDebounced = debounce(async function(){
@@ -27571,7 +27581,24 @@ async function renderArchivoList(){
       panel.innerHTML = `<div class="empty-state">No hay empleados archivados todavía. Cuando archives una salida desde Empleados, aparecerá aquí.</div>`;
       return;
     }
-    panel.innerHTML = archivados.map(it => {
+    const buscadorHtml = `<div class="field" style="margin-bottom:10px;">
+      <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto o cédula…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
+    </div>`;
+    const archivadosFiltrados = archivoSearchTerm
+      ? archivados.filter(it =>
+          (nombreCompletoEmpleado(it) || it.key).toLowerCase().includes(archivoSearchTerm) ||
+          (it.DEPARTAMENTO_EMP || "").toLowerCase().includes(archivoSearchTerm) ||
+          (it.IDENTIFICACION_EMP || "").toLowerCase().includes(archivoSearchTerm))
+      : archivados;
+    if (archivadosFiltrados.length === 0){
+      panel.innerHTML = buscadorHtml + `<div class="empty-state">Ningún empleado archivado coincide con la búsqueda.</div>`;
+      return;
+    }
+    // Orden alfabético por apellido (igual que la lista de activos, ver
+    // compararPorApellido) — antes quedaban en el orden que devolvía el
+    // storage (ni por fecha ni por nombre), así que encontrar a alguien a
+    // simple vista entre decenas de archivados era prácticamente a ciegas.
+    panel.innerHTML = buscadorHtml + archivadosFiltrados.slice().sort(compararPorApellido).map(it => {
       const k2 = it.key.replace(/'/g,"\\'");
       const fechaProcesoTxt = it.FECHA_PROCESO_ARCHIVO ? fmtFecha(it.FECHA_PROCESO_ARCHIVO + "T00:00:00") : "";
       const meta = [it.DEPARTAMENTO_EMP, it.IDENTIFICACION_EMP, it.FECHA_ARCHIVADO ? "Salida: " + it.FECHA_ARCHIVADO : "",
