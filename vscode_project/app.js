@@ -3735,6 +3735,24 @@ async function saveCatalogItem(type){
   // "Key not found" al volver a consultarlo).
   const newKey = catalogEditing.key || slugify(name);
   const storageKey = cfg.prefix + newKey;
+  // Registro NUEVO (catalogEditing.key todavía null): si ya existe algo
+  // guardado bajo esa misma clave (mismo nombre → mismo slug que otro ya
+  // existente), el PUT de abajo lo pisaría entero y sin aviso — esto es lo
+  // que de verdad perdió un expediente real: alguien creó un empleado nuevo
+  // con el mismo nombre de uno que ya existía y, sin ningún error ni
+  // confirmación, el expediente viejo quedó reemplazado por el nuevo. El
+  // flujo de "Asignar desde colilla" (confirmarCrearEmpleadoDesdeColillaPendiente)
+  // ya tenía este mismo chequeo — acá faltaba, que es por donde se crea un
+  // empleado a mano de verdad.
+  if (!catalogEditing.key){
+    try{
+      const existente = await window.storage.get(storageKey, false);
+      if (existente && existente.value){
+        statusMsg(`Ya existe un registro con ese mismo nombre — si es otra persona, agregá un apellido o inicial que lo diferencie antes de guardar. Si es la misma persona, abrí su ficha existente y editala ahí en vez de crear una nueva.`, false);
+        return;
+      }
+    }catch(e){ /* no existe todavía bajo esa clave: sigue */ }
+  }
   try{
     // for empleados, compare against the previous saved values to log meaningful changes in the bitácora
     let bitacoraNotas = [];
@@ -27611,16 +27629,17 @@ async function renderArchivoList(){
       return { key: k.replace(CATALOGS.empleados.prefix, ""), ...v };
     }));
     const archivados = items.filter(it => it.ARCHIVADO);
-    if (archivados.length === 0){
-      panel.innerHTML = `<div class="empty-state">No hay empleados archivados todavía. Cuando archives una salida desde Empleados, aparecerá aquí.</div>`;
-      return;
-    }
     const buscadorHtml = `<div class="catalog-toolbar" style="margin-bottom:10px;">
       <button class="btn" onclick="abrirModalEliminadosRecientes()">🗑️ Ver documentos eliminados</button>
+      <button class="btn" onclick="abrirModalInvestigarClave()">🔍 Investigar un expediente (ej. no aparece en ningún lado)</button>
     </div>
     <div class="field" style="margin-bottom:10px;">
       <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
     </div>`;
+    if (archivados.length === 0){
+      panel.innerHTML = buscadorHtml + `<div class="empty-state">No hay empleados archivados todavía. Cuando archives una salida desde Empleados, aparecerá aquí.</div>`;
+      return;
+    }
     const terminoArchivoSinCeros = archivoSearchTerm.replace(/^0+/,"");
     const archivadosFiltrados = archivoSearchTerm
       ? archivados.filter(it =>
@@ -27744,6 +27763,91 @@ async function restaurarDocumentoEliminado(clave){
     abrirModalEliminadosRecientes();
     if (clave.startsWith(CATALOGS.empleados.prefix)) renderArchivoList();
   }catch(e){ statusMsg("No se pudo restaurar: " + e.message, false); }
+}
+
+// "No aparece en ningún lado" (ni Empleados, ni Archivados, ni Eliminados
+// recientes): el caso que "Ver documentos eliminados" no cubre es cuando el
+// expediente nunca se eliminó — se SOBREESCRIBIÓ. La clave de un empleado es
+// el nombre convertido a slug (ver saveCatalogItem/slugify) y, hasta que se
+// agregó el chequeo de duplicados ahí, crear un empleado nuevo con el mismo
+// nombre que uno ya existente pisaba el expediente viejo entero con un PUT
+// silencioso — sin ningún aviso, y sin pasar nunca por "eliminar" (queda
+// como "actualizar" en el historial). Acá se busca el historial COMPLETO de
+// la clave que ese nombre generaría, así quede hoy vacía, eliminada, o con
+// los datos de otra persona encima.
+function abrirModalInvestigarClave(){
+  const body = document.getElementById("modal-incompletos-body");
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "🔍 Investigar un expediente";
+  body.innerHTML = `
+    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:8px;">
+      Escribe el nombre completo tal como se habría guardado al crear el expediente. Esto revisa el historial completo de esa clave — aunque hoy esté vacía, eliminada, o con los datos de otra persona encima (ej. un empleado nuevo creado sin querer con el mismo nombre).
+    </div>
+    <div class="field" style="display:flex; gap:6px;">
+      <input type="text" id="investigar-clave-nombre" placeholder="Ej. Kevin Solís Díaz" style="flex:1;" onkeydown="if(event.key==='Enter') buscarHistorialPorNombre();">
+      <button class="btn primary" onclick="buscarHistorialPorNombre()">Buscar</button>
+    </div>
+    <div id="investigar-clave-resultado" style="margin-top:10px;"></div>`;
+  document.getElementById("modal-incompletos").classList.add("open");
+  document.getElementById("investigar-clave-nombre").focus();
+}
+
+async function buscarHistorialPorNombre(){
+  const input = document.getElementById("investigar-clave-nombre");
+  const nombre = (input && input.value || "").trim();
+  const resultado = document.getElementById("investigar-clave-resultado");
+  if (!nombre){ resultado.innerHTML = `<div class="empty-state">Escribe un nombre.</div>`; return; }
+  resultado.innerHTML = `<div class="empty-state">Buscando…</div>`;
+  const clave = CATALOGS.empleados.prefix + slugify(nombre);
+  try{
+    const r = await window.sdgApi.historial(clave, 500);
+    const versiones = (r && r.versiones) || [];
+    if (!versiones.length){
+      resultado.innerHTML = `<div class="empty-state">No hay ningún historial guardado bajo la clave <code>${escapeHtml(clave)}</code> (el slug que genera ese nombre exacto). Probá variantes: con/sin segundo apellido, con/sin tildes, o tal como lo haya escrito quien lo creó.</div>`;
+      return;
+    }
+    resultado.innerHTML = `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">Clave: <code>${escapeHtml(clave)}</code> · ${versiones.length} versión(es) guardada(s), la más reciente primero.</div>` +
+      versiones.map(v => {
+        let resumen = "(sin contenido legible)";
+        try{
+          const val = JSON.parse(v.valor);
+          resumen = [nombreCompletoEmpleado(val), val.IDENTIFICACION_EMP, val.NUMERO_EMPLEADO ? "№ " + val.NUMERO_EMPLEADO : "", val.DEPARTAMENTO_EMP, val.ARCHIVADO ? "🗄️ archivado" : ""].filter(Boolean).join(" · ");
+        }catch(e){ /* valor vacío o no es JSON — se queda con el texto genérico */ }
+        const quien = v.actor_nombre || (v.actor_email || "").split("@")[0] || "—";
+        const cuando = v.creado_en ? new Date(v.creado_en).toLocaleString("es-CR") : "—";
+        const accionLabel = { crear: "🆕 Creado", actualizar: "✏️ Actualizado", eliminar: "🗑️ Eliminado", restaurar: "♻️ Restaurado" }[v.accion] || v.accion || "—";
+        return `<div class="catalog-item">
+          <div class="row1"><div class="info">
+            <div class="name">v${v.version} — ${escapeHtml(accionLabel)}</div>
+            <div class="meta">${escapeHtml(resumen)}</div>
+            <div class="meta">${escapeHtml(quien)} · ${escapeHtml(cuando)}</div>
+          </div>
+          <div class="actions"><button onclick="recuperarVersionHistorialComoEmpleado('${clave.replace(/'/g,"\\'")}', ${v.version})">♻️ Recuperar esta versión</button></div>
+          </div>
+        </div>`;
+      }).join("");
+  }catch(e){ resultado.innerHTML = `<div class="empty-state">No se pudo buscar: ${escapeHtml(e.message || "")}</div>`; }
+}
+
+// Recupera SIEMPRE como expediente nuevo (clave distinta) — nunca pisa lo que
+// hoy esté guardado bajo la clave original: si ahí hay otra persona (el caso
+// más probable de por qué el original se perdió), restaurar en el mismo
+// lugar le borraría los datos a esa otra persona ahora.
+async function recuperarVersionHistorialComoEmpleado(claveOriginal, version){
+  if (!window.sdgApi.puedeEditar()) return;
+  try{
+    const r = await window.sdgApi.historial(claveOriginal, 500);
+    const v = ((r && r.versiones) || []).find(x => x.version === version);
+    if (!v){ statusMsg("Esa versión ya no está disponible.", false); return; }
+    let val;
+    try{ val = JSON.parse(v.valor); }catch(e){ statusMsg("Esa versión no tiene datos legibles.", false); return; }
+    const nombre = nombreCompletoEmpleado(val) || "ese empleado";
+    const cuando = v.creado_en ? new Date(v.creado_en).toLocaleString("es-CR") : "—";
+    if (!confirm(`¿Recuperar los datos de "${nombre}" (versión del ${cuando}) como un expediente NUEVO? No se toca lo que hoy esté guardado bajo la clave original — se crea aparte, para no pisar a quien esté ahí ahora.`)) return;
+    const slugBase = claveOriginal.replace(CATALOGS.empleados.prefix, "");
+    const nuevaClave = CATALOGS.empleados.prefix + slugBase + "-recuperado-" + Date.now();
+    await window.storage.set(nuevaClave, JSON.stringify(val));
+    statusMsg(`Recuperado como expediente nuevo ("${nombre}") — buscalo en Empleados y corregí/archivá según corresponda.`, true);
+  }catch(e){ statusMsg("No se pudo recuperar: " + e.message, false); }
 }
 
 async function descargarContrato(key){
