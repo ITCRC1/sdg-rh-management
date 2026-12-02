@@ -14584,17 +14584,39 @@ async function rechazarHoraExtra(key){
 // final de gerencia (ver aprobarVariasHorasExtraFinal).
 async function aprobarVariasHorasExtra(keys){
   if (!Array.isArray(keys) || !keys.length) return;
-  if (!confirm(`¿Aprobar ${keys.length} día(s) de horas extra?`)) return;
-  let ok = 0;
+  // Igual que aprobarHoraExtra (fila individual): un día laboral con horas
+  // extra necesita motivo antes de aprobar. Antes esto se saltaba por
+  // completo en el lote — ni se exigía, ni se leía, ni se guardaba lo que la
+  // jefatura hubiera escrito en el campo de motivo de cada fila (ver
+  // renderInputMotivoHorasExtra) — por eso la razón obligatoria nunca
+  // quedaba registrada al aprobar varios días de un tirón.
+  const registros = {};
   for (const key of keys){
     try{
       const r = await window.storage.get(key, false);
       const v = r && r.value ? JSON.parse(r.value) : null;
       if (!v) continue;
+      registros[key] = v;
+      if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0 && !leerMotivoHorasExtra(key)){
+        statusMsg(`Falta el motivo de las horas extra del ${fmtFechaSimple(v.FECHA)} — completalo antes de aprobar en lote.`, false);
+        return;
+      }
+    }catch(e){ /* se revisa de nuevo al guardar */ }
+  }
+  if (!confirm(`¿Aprobar ${keys.length} día(s) de horas extra?`)) return;
+  let ok = 0;
+  for (const key of keys){
+    const v = registros[key];
+    if (!v) continue;
+    try{
+      if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0){
+        v.MOTIVO_HORAS_EXTRA = leerMotivoHorasExtra(key);
+      }
       v.ESTADO = "aprobada_jefatura";
       v.APROBADO_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
       v.FECHA_DECISION = new Date().toISOString();
       await window.storage.set(key, JSON.stringify(v), false);
+      if (v.MOTIVO_HORAS_EXTRA) await registrarMotivoMarcaHistorial({ empKey: v.EMPLEADO_KEY, fecha: v.FECHA, motivo: v.MOTIVO_HORAS_EXTRA, accion: "Aprobación de jefatura" });
       ok++;
     }catch(e){ /* se sigue con el resto aunque uno falle */ }
   }
