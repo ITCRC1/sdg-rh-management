@@ -344,10 +344,14 @@
     },
 
     // Histórico de un documento, o actividad reciente si no se pasa clave.
-    async historial(clave, limite) {
+    // `accion` (solo sin clave): filtra a un tipo de acción ("eliminar", etc.)
+    // ANTES del límite — así `limite` cuenta solo esa acción, no cualquier
+    // cambio (ver el mismo filtro aplicado en rutas-datos.js).
+    async historial(clave, limite, accion) {
       const p = new URLSearchParams();
       if (clave) p.set("clave", clave);
       if (limite) p.set("limite", String(limite));
+      if (accion) p.set("accion", accion);
       return pedir("/historial?" + p.toString());
     },
 

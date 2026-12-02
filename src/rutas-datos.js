@@ -992,11 +992,20 @@ function bloquearEmpleado(req, res, next) {
 const historial = express.Router();
 historial.use(A.requiereSesion, A.exigeCambioPassword, bloquearJefatura, bloquearEmpleado);
 
+const ACCIONES_HISTORIAL_VALIDAS = new Set(["crear", "actualizar", "eliminar", "restaurar"]);
+
 historial.get("/", async (req, res, next) => {
   try {
     const propiedad = propiedadDe(req);
     const clave = req.query.clave;
     const limite = Math.min(Number(req.query.limite) || 100, 500);
+    // Filtrar por acción (ej. "eliminar") ANTES de aplicar el límite — si no,
+    // "últimas 500 acciones" cuenta cualquier cambio (aprobar horas, editar
+    // una ficha...) y una eliminación de hace meses, con suficiente actividad
+    // normal de por medio, puede quedar fuera de esas 500 aunque sea la única
+    // que de verdad importa para encontrarla (ver "🗑️ Ver documentos
+    // eliminados" en Archivo, vscode_project/app.js).
+    const accion = ACCIONES_HISTORIAL_VALIDAS.has(req.query.accion) ? req.query.accion : null;
     if (!propiedad) return res.status(400).json({ error: "Sin propiedad asignada." });
 
     // actor_email queda grabado tal cual inició sesión quien hizo el cambio
@@ -1017,15 +1026,16 @@ historial.get("/", async (req, res, next) => {
       return res.json({ clave, versiones: rows });
     }
 
-    // Sin clave: actividad reciente de toda la propiedad.
+    // Sin clave: actividad reciente de toda la propiedad (o solo una acción
+    // puntual, ver accion arriba).
     const { rows } = await query(
       `SELECT h.clave, h.version, h.accion, h.actor_email, u.nombre AS actor_nombre, h.creado_en
          FROM documentos_historial h
          LEFT JOIN usuarios u ON lower(u.email) = lower(h.actor_email)
-        WHERE h.propiedad_id = $1
+        WHERE h.propiedad_id = $1 ${accion ? "AND h.accion = $3" : ""}
         ORDER BY h.id DESC
         LIMIT $2`,
-      [propiedad, limite]
+      accion ? [propiedad, limite, accion] : [propiedad, limite]
     );
     res.json({ actividad: rows });
   } catch (e) {

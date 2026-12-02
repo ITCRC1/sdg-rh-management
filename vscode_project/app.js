@@ -27650,11 +27650,10 @@ async function abrirModalEliminadosRecientes(){
   body.innerHTML = `<div class="empty-state">Cargando…</div>`;
   document.getElementById("modal-incompletos").classList.add("open");
   try{
-    const r = await window.sdgApi.historial(null, 500);
-    const actividad = (r && r.actividad) || [];
-    const eliminados = actividad.filter(f => f.accion === "eliminar");
+    const r = await window.sdgApi.historial(null, 500, "eliminar");
+    const eliminados = (r && r.actividad) || [];
     if (!eliminados.length){
-      body.innerHTML = `<div class="empty-state">No hay eliminaciones entre las últimas 500 acciones de esta propiedad.</div>`;
+      body.innerHTML = `<div class="empty-state">No hay eliminaciones registradas en esta propiedad.</div>`;
       return;
     }
     const puedeEditar = window.sdgApi.puedeEditar();
