@@ -3801,6 +3801,11 @@ async function saveCatalogItem(type){
 }
 
 async function deleteCatalogItem(type, key){
+  // Un empleado nunca se elimina — solo se archiva (botón "🗄️ Archivar" en
+  // su expediente, ver archivarEmpleado). El botón de Eliminar ya no se
+  // dibuja para este tipo (ver renderCatalogTab); este candado es solo por
+  // si algo más lo invoca.
+  if (type === "empleados"){ statusMsg("Un empleado no se elimina — usa '🗄️ Archivar' en su expediente.", false); return; }
   const cfg = CATALOGS[type];
   if (!confirm("¿Eliminar “" + key + "”?")) return;
   try{
@@ -4540,7 +4545,7 @@ async function renderCatalogTab(type){
       <button class="btn" style="width:100%; margin-bottom:10px;" onclick="mostrarModalIncompletos()">👁️ Ver datos incompletos por empleado</button>
       <button class="btn" style="width:100%; margin-bottom:10px;" onclick="mostrarModalEstadoCuentas()">🔑 Ver estado de cuentas de acceso</button>
       <div class="field" style="margin-bottom:10px;">
-        <input type="text" id="empleados-search" placeholder="🔍 Buscar empleado por nombre, puesto o cédula…" value="${escapeHtml(empleadosSearchTerm)}" oninput="filtrarEmpleadosInput(this.value)">
+        <input type="text" id="empleados-search" placeholder="🔍 Buscar empleado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(empleadosSearchTerm)}" oninput="filtrarEmpleadosInput(this.value)">
       </div>
       <div style="display:flex; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
         <div class="field" style="flex:1 1 160px; margin-bottom:0;">
@@ -4647,10 +4652,17 @@ async function renderCatalogTab(type){
     }));
     let itemsFiltered = items;
     if (type === "empleados" && empleadosSearchTerm){
+      // El número de empleado (planilla) no siempre se busca con los mismos
+      // ceros a la izquierda con que se guardó (ej. "197" vs "00000197") —
+      // se compara también sin ceros, igual que ya hace normalizarCodigoEmpleado
+      // para el emparejamiento de horas extra.
+      const terminoSinCeros = empleadosSearchTerm.replace(/^0+/,"");
       itemsFiltered = items.filter(it =>
         it.name.toLowerCase().includes(empleadosSearchTerm) ||
         (it.raw.DEPARTAMENTO_EMP||"").toLowerCase().includes(empleadosSearchTerm) ||
-        (it.raw.IDENTIFICACION_EMP||"").toLowerCase().includes(empleadosSearchTerm));
+        (it.raw.IDENTIFICACION_EMP||"").toLowerCase().includes(empleadosSearchTerm) ||
+        (it.raw.NUMERO_EMPLEADO||"").toLowerCase().includes(empleadosSearchTerm) ||
+        (terminoSinCeros && (it.raw.NUMERO_EMPLEADO||"").replace(/^0+/,"").includes(terminoSinCeros)));
     }
     if (type === "puestos" && puestosSearchTerm){
       itemsFiltered = items.filter(it =>
@@ -4790,7 +4802,7 @@ async function renderCatalogTab(type){
             <div class="actions">
               ${useFn ? `<button class="use" onclick="${useFn}('${it.key.replace(/'/g,"\\'")}')">Usar</button>` : ""}
               <button onclick="openCatalogForm('${type}','${it.key.replace(/'/g,"\\'")}')">Editar</button>
-              <button class="del" onclick="deleteCatalogItem('${type}','${it.key.replace(/'/g,"\\'")}')">Eliminar</button>
+              ${type === "empleados" ? "" : `<button class="del" onclick="deleteCatalogItem('${type}','${it.key.replace(/'/g,"\\'")}')">Eliminar</button>`}
             </div>
           </div>
         </div>`).join("");
@@ -27585,13 +27597,16 @@ async function renderArchivoList(){
       <button class="btn" onclick="abrirModalEliminadosRecientes()">🗑️ Ver documentos eliminados</button>
     </div>
     <div class="field" style="margin-bottom:10px;">
-      <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto o cédula…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
+      <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
     </div>`;
+    const terminoArchivoSinCeros = archivoSearchTerm.replace(/^0+/,"");
     const archivadosFiltrados = archivoSearchTerm
       ? archivados.filter(it =>
           (nombreCompletoEmpleado(it) || it.key).toLowerCase().includes(archivoSearchTerm) ||
           (it.DEPARTAMENTO_EMP || "").toLowerCase().includes(archivoSearchTerm) ||
-          (it.IDENTIFICACION_EMP || "").toLowerCase().includes(archivoSearchTerm))
+          (it.IDENTIFICACION_EMP || "").toLowerCase().includes(archivoSearchTerm) ||
+          (it.NUMERO_EMPLEADO || "").toLowerCase().includes(archivoSearchTerm) ||
+          (terminoArchivoSinCeros && (it.NUMERO_EMPLEADO || "").replace(/^0+/,"").includes(terminoArchivoSinCeros)))
       : archivados;
     if (archivadosFiltrados.length === 0){
       panel.innerHTML = buscadorHtml + `<div class="empty-state">Ningún empleado archivado coincide con la búsqueda.</div>`;
@@ -27664,7 +27679,7 @@ async function abrirModalEliminadosRecientes(){
         const val = v && v.valor ? JSON.parse(v.valor) : null;
         if (val){
           if (f.clave.startsWith(CATALOGS.empleados.prefix)){
-            resumen = [nombreCompletoEmpleado(val), val.IDENTIFICACION_EMP, val.DEPARTAMENTO_EMP].filter(Boolean).join(" · ");
+            resumen = [nombreCompletoEmpleado(val), val.IDENTIFICACION_EMP, val.NUMERO_EMPLEADO ? "№ " + val.NUMERO_EMPLEADO : "", val.DEPARTAMENTO_EMP].filter(Boolean).join(" · ");
           } else if (f.clave.startsWith("contrato:")){
             resumen = [val.NOMBRE_TRABAJADOR, val.PUESTO].filter(Boolean).join(" · ");
           } else if (f.clave.startsWith(CATALOGS.puestos.prefix)){
