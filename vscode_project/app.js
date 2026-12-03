@@ -14061,9 +14061,14 @@ async function aprobarHoraExtra(key){
     }
     if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0){
       const motivo = leerMotivoHorasExtra(key);
-      if (!motivo){ statusMsg("Tenés que indicar el motivo de las horas extra antes de aprobar.", false); return; }
+      if (!motivo){
+        statusMsg("Tenés que indicar el motivo de las horas extra antes de aprobar.", false);
+        abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
+        return;
+      }
       v.MOTIVO_HORAS_EXTRA = motivo;
     }
+    delete horasExtraMotivosPendientes[key];
     v.ESTADO = "aprobada_jefatura";
     v.APROBADO_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
     v.FECHA_DECISION = new Date().toISOString();
@@ -14243,7 +14248,10 @@ let horasExtraEdicionesPendientes = {}; // key del registro -> texto tal cual lo
 // aparte como horasExtraEdicionesPendientes porque la aprobación es una
 // sola acción inmediata en la misma fila, no un lote a confirmar después.
 function renderInputMotivoHorasExtra(r, keyEsc){
-  const valorActual = r.MOTIVO_HORAS_EXTRA || "";
+  // Si ya se justificó por el cuadro de diálogo automático (ver
+  // abrirDialogoMotivoHorasExtraAuto, para cuando esta fila todavía no tenía
+  // este campo dibujado) se precarga acá, para no pedirlo dos veces.
+  const valorActual = horasExtraMotivosPendientes[r.key] || r.MOTIVO_HORAS_EXTRA || "";
   return `<div style="margin:6px 0; max-width:320px;">
     <label style="display:block; font-size:10.5px; color:var(--ink-soft); margin-bottom:2px;">📝 Motivo de las horas extra (requerido para aprobar)</label>
     <input type="text" id="motivo-he-${escapeHtml(r.key)}" value="${escapeHtml(valorActual)}" placeholder="¿Por qué tuvo horas extra este empleado?" style="width:100%; padding:5px 8px; border:1px solid #ccc; border-radius:5px; font-size:12px;">
@@ -14252,7 +14260,10 @@ function renderInputMotivoHorasExtra(r, keyEsc){
 
 function leerMotivoHorasExtra(key){
   const el = document.getElementById("motivo-he-" + key);
-  return el ? el.value.trim() : "";
+  if (el) return el.value.trim();
+  // Fila sin campo visible todavía (horas extra agregadas recién, antes de
+  // volver a pintar el panel) — ver marcarEdicionHorasExtraPendiente.
+  return horasExtraMotivosPendientes[key] || "";
 }
 
 function renderInputHorasExtra(r, keyEsc){
@@ -14270,6 +14281,54 @@ function marcarEdicionHorasExtraPendiente(key, valorTexto){
   const contador = document.getElementById("horasextra-confirmar-count");
   if (bar) bar.style.display = n ? "flex" : "none";
   if (contador) contador.textContent = n;
+  // Un día pendiente que arrancó con 0 horas extra no trae el campo de motivo
+  // (ver renderFilaHorasExtra: solo se dibuja si r.HORAS_EXTRA > 0 al momento
+  // de pintar la fila) — si jefatura le agrega horas acá mismo, antes se
+  // quedaba sin ninguna forma de justificarlas: "Confirmar todo" la guardaba
+  // sin motivo, y "Aprobar" la bloqueaba pidiendo un motivo que no tenía
+  // dónde escribirse (callejón sin salida). Apenas la hora escrita queda > 0
+  // y la fila no tiene ya ese campo visible, se abre solo (con una pausa
+  // breve para no interrumpir mientras todavía se está escribiendo la hora)
+  // el mismo cuadro de diálogo que ya se usa para pedir motivos en otras
+  // partes del módulo (ver mostrarModalCompletarTurno).
+  if (!document.getElementById("motivo-he-" + key)) _abrirDialogoMotivoAutoDebounced(key);
+}
+
+// key de la fila para la que está abierto (o se va a abrir) el cuadro de
+// diálogo automático de motivo — null cuando no hay ninguno pendiente.
+let horasExtraMotivoAutoKeyActual = null;
+// Motivo ya justificado a través del cuadro de diálogo automático, para
+// filas que todavía no tienen su propio <input> visible (ver
+// leerMotivoHorasExtra) — key del registro -> motivo escrito.
+let horasExtraMotivosPendientes = {};
+
+const _abrirDialogoMotivoAutoDebounced = debounce((key) => abrirDialogoMotivoHorasExtraAuto(key), 600);
+
+function abrirDialogoMotivoHorasExtraAuto(key, horasForzadas){
+  if (horasExtraMotivosPendientes[key]) return; // esta fila ya se justificó
+  if (document.getElementById("motivo-he-" + key)) return; // ya tiene su propio campo visible
+  const horas = (typeof horasForzadas === "number") ? horasForzadas : parseHorasReloj(horasExtraEdicionesPendientes[key]);
+  if (isNaN(horas) || horas <= 0) return; // se corrigió de vuelta a 0 antes de que abriera
+  horasExtraMotivoAutoKeyActual = key;
+  const body = document.getElementById("modal-incompletos-body");
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "📝 Justificar horas extra";
+  body.innerHTML = `
+    <div style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;">Este día quedó con <b>${escapeHtml(fmtHorasReloj(horas))} h</b> extra — indicá el motivo antes de poder aprobarlo.</div>
+    <div class="field"><label>Motivo</label><textarea id="dialogo-motivo-he" rows="3" placeholder="¿Por qué tuvo horas extra este empleado?"></textarea></div>
+    <button class="btn primary" style="margin-top:8px;" onclick="confirmarDialogoMotivoHorasExtra()">✅ Guardar motivo</button>`;
+  document.getElementById("modal-incompletos").classList.add("open");
+  const ta = document.getElementById("dialogo-motivo-he");
+  if (ta) ta.focus();
+}
+
+function confirmarDialogoMotivoHorasExtra(){
+  const key = horasExtraMotivoAutoKeyActual;
+  const el = document.getElementById("dialogo-motivo-he");
+  const motivo = el ? el.value.trim() : "";
+  if (!motivo){ statusMsg("Escribe el motivo antes de guardar.", false); return; }
+  if (key) horasExtraMotivosPendientes[key] = motivo;
+  cerrarModalIncompletos();
+  statusMsg("Motivo guardado para este día — ya se puede aprobar.", true);
 }
 
 // Guarda en definitiva todo lo que haya quedado en el borrador — silencioso,
@@ -14617,6 +14676,7 @@ async function aprobarVariasHorasExtra(keys){
       registros[key] = v;
       if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0 && !leerMotivoHorasExtra(key)){
         statusMsg(`Falta el motivo de las horas extra del ${fmtFechaSimple(v.FECHA)} — completalo antes de aprobar en lote.`, false);
+        abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
         return;
       }
     }catch(e){ /* se revisa de nuevo al guardar */ }
