@@ -3720,7 +3720,16 @@ async function saveCatalogItem(type){
       catalogEditing.values.DISTRITO_EMPRESA, catalogEditing.values.SENAS_EMPRESA,
     ].filter(Boolean).join(", ");
   }
-  const name = (catalogEditing.values[cfg.nameField] || "").trim();
+  // Para empleados, cfg.nameField ("NOMBRE_EMP") es solo el nombre de pila —
+  // usarlo solo a él para la clave (ver newKey más abajo) choca a cualquier
+  // par de empleados que compartan nombre (ej. dos "Greivin"), porque ambos
+  // generan el mismo slug. Las otras dos rutas que crean empleados
+  // (confirmarCrearEmpleadoDesdeColillaPendiente y el slug que usa
+  // "Investigar un expediente") ya usan apellidos + nombre — acá se iguala
+  // a esas para que la clave de verdad identifique a la persona.
+  const name = type === "empleados"
+    ? `${catalogEditing.values.APELLIDOS_EMP || ""} ${catalogEditing.values.NOMBRE_EMP || ""}`.trim()
+    : (catalogEditing.values[cfg.nameField] || "").trim();
   if (!name){ statusMsg("Escribe un nombre antes de guardar.", false); return; }
   if (type === "puestos" && catalogEditing.ministerioRef && catalogEditing.ministerioRef.salarioMin){
     catalogEditing.values.SALARIO_MINISTERIO = catalogEditing.ministerioRef.salarioMin;
@@ -25428,6 +25437,7 @@ const TIPOS_DOCUMENTO_EXPEDIENTE = {
   recomendacion: { emoji: "📝", label: "Recomendación laboral" },
   amonestacion: { emoji: "⚠️", label: "Amonestación" },
   colilla_pago: { emoji: "💰", label: "Colilla de pago" },
+  aguinaldo: { emoji: "🎁", label: "Aguinaldo" },
   documento_externo: { emoji: "📎", label: "Documento externo" },
 };
 
@@ -25439,6 +25449,7 @@ const TIPOS_DOCUMENTO_EXPEDIENTE = {
 // interno que algo más del sistema interprete.
 const TIPOS_DOCUMENTO_EXTERNO_SUBIBLE = [
   { value: "documento_externo", label: "Documento externo (general)" },
+  { value: "aguinaldo", label: "Colilla de aguinaldo" },
   { value: "copia_cedula", label: "Copia de cédula" },
   { value: "titulo_certificado", label: "Título o certificado" },
   { value: "certificado_medico", label: "Certificado médico" },
@@ -26127,6 +26138,7 @@ function renderSeccionDocumentosPorConcepto(documentosSinFiltrar){
   const documentos = documentosSinFiltrar.filter(d => !d.anulado_en && d.tipo !== "colilla_pago" && !TIPOS_DOCUMENTO_OCULTOS_PARA_EMPLEADO.has(d.tipo));
   const grupos = [
     { tipo: "contrato", titulo: "📄 Contratos" },
+    { tipo: "aguinaldo", titulo: "🎁 Aguinaldos" },
     { tipo: "constancia_handbook", titulo: "📋 Constancias" },
     { tipo: "constancia_salarial", titulo: "💵 Constancias salariales" },
     { tipo: "constancia_laboral", titulo: "📄 Constancias laborales" },
