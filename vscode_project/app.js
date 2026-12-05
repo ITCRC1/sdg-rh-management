@@ -3137,6 +3137,12 @@ function catalogFieldHtml(meta){
     const opciones = ["Cédula de identidad","DIMEX","Pasaporte","Cédula de residencia"];
     let opts = `<option value="">Seleccionar…</option>` + opciones.map(o =>
       `<option value="${escapeHtml(o)}" ${val===o?"selected":""}>${escapeHtml(o)}</option>`).join("");
+    // Si ya hay un valor guardado que no calza con ninguna opción fija (se
+    // escribió vía "Otro"), hay que agregarlo como su propia opción
+    // seleccionada — si no, el <select> no tiene ningún <option> que calce y
+    // el navegador cae de vuelta en "Seleccionar…", dando la impresión de que
+    // lo escrito nunca se guardó (aunque sí quedó en catalogEditing.values).
+    if (val && !opciones.includes(val)) opts += `<option value="${escapeHtml(val)}" selected>${escapeHtml(val)}</option>`;
     opts += `<option value="__custom__">✏️ Otro</option>`;
     control = `<select onchange="
         if(this.value==='__custom__'){ const v = prompt('Escribe el tipo de identidad:',''); catalogEditing.values['${id}'] = v || ''; }
@@ -3151,6 +3157,11 @@ function catalogFieldHtml(meta){
     const opciones = ["Costarricense","Estadounidense","Nicaragüense"];
     let opts = `<option value="">Seleccionar…</option>` + opciones.map(o =>
       `<option value="${escapeHtml(o)}" ${val===o?"selected":""}>${escapeHtml(o)}</option>`).join("");
+    // Mismo caso que select_tipo_identificacion_emp: si la nacionalidad
+    // guardada vino de "Otro" y no calza con ninguna opción fija, hay que
+    // dibujarla como su propia opción seleccionada o el <select> se ve en
+    // blanco ("Seleccionar…") aunque el dato sí esté guardado.
+    if (val && !opciones.includes(val)) opts += `<option value="${escapeHtml(val)}" selected>${escapeHtml(val)}</option>`;
     opts += `<option value="__custom__">✏️ Otro</option>`;
     control = `<select onchange="
         if(this.value==='__custom__'){ const v = prompt('Escribe la nacionalidad:',''); catalogEditing.values['${id}'] = v || ''; }
