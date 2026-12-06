@@ -7793,6 +7793,11 @@ async function fusionarDuplicados(gi){
 // nunca generan su propio registro, solo lo generan los días con horas
 // extra o los que se reclasificaron a otro TIPO_DIA.
 const TIPOS_DIA_NO_INTERRUMPEN_RACHA = new Set(["laboral", "dia_libre", "libre", "vacaciones", "incapacidad", "permiso_sin_goce", "dia_viaje"]);
+// Devuelve { cumplen, noCumplen } — a los que NO cumplen también se les
+// calcula cuántos días consecutivos sí lograron (antes de la ausencia que
+// los cortó, o el tamaño de su ventana si ni siquiera alcanzaba el mínimo),
+// para poder revisar el porqué de cada quien en vez de solo descartarlo en
+// silencio.
 async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDias){
   const empleados = await cargarEmpleadosDB();
   const registros = await listarRegistrosHorasExtra();
@@ -7803,10 +7808,13 @@ async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDi
     (porEmpleado[r.EMPLEADO_KEY] = porEmpleado[r.EMPLEADO_KEY] || {})[r.FECHA] = r.TIPO_DIA || "laboral";
   });
 
-  const resultado = [];
+  const cumplen = [];
+  const noCumplen = [];
   empleados.forEach(emp => {
+    const nombre = nombreCompletoEmpleado(emp);
+    const archivado = !!emp.ARCHIVADO;
     const ingreso = parsearFechaEmpleado(emp.FECHA_INGRESO_EMP);
-    const salida = emp.ARCHIVADO ? parsearFechaEmpleado(emp.FECHA_ARCHIVADO) : null;
+    const salida = archivado ? parsearFechaEmpleado(emp.FECHA_ARCHIVADO) : null;
     let desde = fechaInicioISO;
     let hasta = fechaFinISO;
     if (ingreso){
@@ -7817,26 +7825,37 @@ async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDi
       const salidaISO = isoDeFechaLocal(salida);
       if (salidaISO < hasta) hasta = salidaISO;
     }
-    if (desde > hasta) return; // no estuvo activo dentro del rango pedido
+    if (desde > hasta){
+      noCumplen.push({ key: emp.key, nombre, archivado, dias: 0, motivo: "No estuvo activo dentro del rango pedido." });
+      return;
+    }
 
-    const dias = Math.round((new Date(hasta+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000) + 1;
-    if (dias < minDias) return; // su ventana disponible ya es más corta que el mínimo — se descarta sin revisar día por día
-
+    const ventanaDias = Math.round((new Date(hasta+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000) + 1;
     const mapaDias = porEmpleado[emp.key] || {};
     const cursor = new Date(desde + "T00:00:00");
     const fin = new Date(hasta + "T00:00:00");
-    let interrumpido = false;
+    let fechaAusencia = null;
     while (cursor <= fin){
       const iso = isoDeFechaLocal(cursor);
-      if (!TIPOS_DIA_NO_INTERRUMPEN_RACHA.has(mapaDias[iso] || "laboral")){ interrumpido = true; break; }
+      if (!TIPOS_DIA_NO_INTERRUMPEN_RACHA.has(mapaDias[iso] || "laboral")){ fechaAusencia = iso; break; }
       cursor.setDate(cursor.getDate() + 1);
     }
-    if (interrumpido) return; // una ausencia real de por medio descarta a la persona, no se reporta una racha parcial
 
-    resultado.push({ key: emp.key, nombre: nombreCompletoEmpleado(emp), archivado: !!emp.ARCHIVADO, inicio: desde, fin: hasta, dias });
+    if (!fechaAusencia && ventanaDias >= minDias){
+      cumplen.push({ key: emp.key, nombre, archivado, inicio: desde, fin: hasta, dias: ventanaDias });
+      return;
+    }
+
+    if (fechaAusencia){
+      const diasLogrados = Math.round((new Date(fechaAusencia+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000);
+      noCumplen.push({ key: emp.key, nombre, archivado, dias: diasLogrados, motivo: `Ausencia el ${fmtFechaSimple(fechaAusencia)} — solo ${diasLogrados} día(s) seguido(s) antes de esa fecha.` });
+    } else {
+      noCumplen.push({ key: emp.key, nombre, archivado, dias: ventanaDias, motivo: `Su ventana disponible en el rango es de ${ventanaDias} día(s) — no alcanza el mínimo de ${minDias}.` });
+    }
   });
-  resultado.sort((a,b) => b.dias - a.dias);
-  return resultado;
+  cumplen.sort((a,b) => b.dias - a.dias);
+  noCumplen.sort((a,b) => b.dias - a.dias);
+  return { cumplen, noCumplen };
 }
 
 function abrirModalRachasLargas(){
@@ -7856,6 +7875,53 @@ function abrirModalRachasLargas(){
   document.getElementById("modal-incompletos").classList.add("open");
 }
 
+// Caché del último resultado de "Buscar", para poder descargar sin volver a
+// recalcular — y porque los <button onclick> del modal no pueden cargar un
+// array completo en su atributo HTML.
+window._rachasLargasCache = { cumplen: [], noCumplen: [] };
+
+async function descargarListaRachas(tipo){
+  const filas = window._rachasLargasCache[tipo] || [];
+  if (!filas.length){ statusMsg("No hay nada que descargar en esa lista.", false); return; }
+  if (typeof ExcelJS === "undefined"){ statusMsg("No se pudo cargar el generador de Excel. Recargá la página e intentá de nuevo.", false); return; }
+
+  const columnas = tipo === "cumplen"
+    ? [
+        { titulo: "Nombre", ancho: 32, valor: f => f.nombre },
+        { titulo: "Estado", ancho: 12, valor: f => f.archivado ? "Archivado" : "Activo" },
+        { titulo: "Días seguidos", ancho: 14, valor: f => f.dias },
+        { titulo: "Desde", ancho: 14, valor: f => fmtFechaSimple(f.inicio) },
+        { titulo: "Hasta", ancho: 14, valor: f => fmtFechaSimple(f.fin) },
+      ]
+    : [
+        { titulo: "Nombre", ancho: 32, valor: f => f.nombre },
+        { titulo: "Estado", ancho: 12, valor: f => f.archivado ? "Archivado" : "Activo" },
+        { titulo: "Días logrados", ancho: 14, valor: f => f.dias },
+        { titulo: "Motivo", ancho: 55, valor: f => f.motivo },
+      ];
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "SDG RH Management";
+  const ws = wb.addWorksheet(tipo === "cumplen" ? "Cumplen" : "No aplican");
+  ws.columns = columnas.map(c => ({ header: c.titulo, width: c.ancho }));
+  ws.getRow(1).font = { bold: true };
+  ws.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFD9D9D9" } };
+  const bordeFino = { style: "thin", color: { argb: "FF000000" } };
+  const bordeCelda = { top: bordeFino, left: bordeFino, bottom: bordeFino, right: bordeFino };
+  columnas.forEach((c, i) => { ws.getRow(1).getCell(i + 1).border = bordeCelda; });
+
+  filas.forEach(f => {
+    const fila = ws.addRow(columnas.map(c => c.valor(f)));
+    fila.eachCell(celda => { celda.border = bordeCelda; });
+  });
+  ws.views = [{ state: "frozen", ySplit: 1 }];
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const nombreArchivo = (tipo === "cumplen" ? "Rachas_cumplen_" : "Rachas_no_cumplen_") + isoDeFechaLocal(new Date()) + ".xlsx";
+  descargarBlobComoArchivo(blob, nombreArchivo);
+}
+
 async function buscarRachasLargas(){
   const desde = document.getElementById("rachas-desde").value;
   const hasta = document.getElementById("rachas-hasta").value;
@@ -7864,15 +7930,28 @@ async function buscarRachasLargas(){
   if (!desde || !hasta || desde > hasta){ resultado.innerHTML = `<div class="empty-state">Revisá las fechas — "Desde" debe ser antes o igual a "Hasta".</div>`; return; }
   resultado.innerHTML = `<div class="empty-state">Buscando…</div>`;
   try{
-    const encontrados = await calcularRachasLargasTrabajadas(desde, hasta, minimo);
-    if (!encontrados.length){
-      resultado.innerHTML = `<div class="empty-state">Nadie trabajó sin interrupción todo su tramo con al menos ${minimo} días en ese rango.</div>`;
+    const { cumplen, noCumplen } = await calcularRachasLargasTrabajadas(desde, hasta, minimo);
+    window._rachasLargasCache = { cumplen, noCumplen };
+    if (!cumplen.length && !noCumplen.length){
+      resultado.innerHTML = `<div class="empty-state">No hay empleados activos dentro de ese rango.</div>`;
       return;
     }
-    resultado.innerHTML = `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">${encontrados.length} empleado(s) encontrado(s).</div>` +
-      encontrados.map(e => `<div class="catalog-item" style="padding:8px 10px; margin-bottom:6px;">
+    resultado.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+        <div style="font-size:11.5px; color:var(--ink-soft);">✅ ${cumplen.length} cumplen</div>
+        <button class="btn" style="padding:4px 9px; font-size:11px;" onclick="descargarListaRachas('cumplen')" ${cumplen.length ? "" : "disabled"}>⬇️ Descargar esta lista (CSV)</button>
+      </div>` +
+      (cumplen.length ? cumplen.map(e => `<div class="catalog-item" style="padding:8px 10px; margin-bottom:6px;">
         <div style="font-weight:700; color:var(--navy-deep);">${escapeHtml(e.nombre)}${e.archivado ? ` <span style="color:var(--ink-soft); font-size:10.5px; font-weight:400;">(archivado)</span>` : ""}</div>
         <div style="font-size:11.5px; color:var(--ink-soft);">🔥 ${e.dias} días seguidos: ${fmtFechaSimple(e.inicio)} → ${fmtFechaSimple(e.fin)}</div>
+      </div>`).join("") : `<div class="empty-state">Nadie cumplió con al menos ${minimo} días seguidos en ese rango.</div>`) +
+      `<div style="display:flex; justify-content:space-between; align-items:center; margin:14px 0 6px;">
+        <div style="font-size:11.5px; color:var(--ink-soft);">❌ ${noCumplen.length} no aplican</div>
+        <button class="btn" style="padding:4px 9px; font-size:11px;" onclick="descargarListaRachas('noCumplen')" ${noCumplen.length ? "" : "disabled"}>⬇️ Descargar esta lista (CSV)</button>
+      </div>` +
+      noCumplen.map(e => `<div class="catalog-item" style="padding:8px 10px; margin-bottom:6px;">
+        <div style="font-weight:700; color:var(--navy-deep);">${escapeHtml(e.nombre)}${e.archivado ? ` <span style="color:var(--ink-soft); font-size:10.5px; font-weight:400;">(archivado)</span>` : ""}</div>
+        <div style="font-size:11.5px; color:var(--ink-soft);">${e.dias} día(s) logrados — ${escapeHtml(e.motivo)}</div>
       </div>`).join("");
   }catch(err){
     resultado.innerHTML = `<div class="empty-state">No se pudo calcular: ${escapeHtml(err.message)}</div>`;
