@@ -7773,15 +7773,26 @@ async function fusionarDuplicados(gi){
 
 // ---------- rachas largas de días trabajados seguidos (para dar tips) ----------
 // Incluye empleados archivados a propósito: alguien que ya salió del hotel
-// también pudo haber tenido una racha así mientras trabajó. La racha de cada
-// quien se recorta a su ventana real de empleo (nunca antes de
-// FECHA_INGRESO_EMP ni después de FECHA_ARCHIVADO si ya salió), cruzada con
-// el rango de fechas que se pida. Un día SIN ningún registro propio en
-// horas_extra dentro de esa ventana se asume "laboral" (trabajado) — mismo
-// criterio que ya usa el resto del sistema (ver "r.TIPO_DIA || 'laboral'"):
-// la gran mayoría de días normales nunca generan su propio registro, solo lo
-// generan los días con horas extra o los que se reclasificaron a día
-// libre/vacaciones/incapacidad/permiso sin goce/ausencia/viaje.
+// también pudo haber tenido una racha así mientras trabajó. La ventana de
+// cada quien se recorta a su empleo real (nunca antes de FECHA_INGRESO_EMP
+// ni después de FECHA_ARCHIVADO si ya salió), cruzada con el rango de fechas
+// que se pida. NO se buscan tramos parciales dentro de esa ventana: tiene
+// que estar cubierta TODA sin ningún corte — solo una "ausencia" (falta real,
+// sin justificar) corta la racha; día libre, vacaciones, incapacidad, permiso
+// sin goce y día de viaje SÍ cuentan como parte de la racha (son días
+// laborales para este cálculo: la relación laboral sigue continua mientras
+// están autorizados, aunque esos días puntuales no se hayan trabajado
+// físicamente) — un solo día de AUSENCIA de por medio descarta a la persona
+// por completo, no se reporta una racha más corta. Si la ventana ya
+// recortada es más angosta que el mínimo pedido (típico de un archivado que
+// salió pronto dentro del rango), ni se revisa día por día: se descarta
+// directo.
+// Un día SIN ningún registro propio en horas_extra dentro de la ventana se
+// asume "laboral" (trabajado) — mismo criterio que ya usa el resto del
+// sistema (ver "r.TIPO_DIA || 'laboral'"): la gran mayoría de días normales
+// nunca generan su propio registro, solo lo generan los días con horas
+// extra o los que se reclasificaron a otro TIPO_DIA.
+const TIPOS_DIA_NO_INTERRUMPEN_RACHA = new Set(["laboral", "dia_libre", "libre", "vacaciones", "incapacidad", "permiso_sin_goce", "dia_viaje"]);
 async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDias){
   const empleados = await cargarEmpleadosDB();
   const registros = await listarRegistrosHorasExtra();
@@ -7808,35 +7819,23 @@ async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDi
     }
     if (desde > hasta) return; // no estuvo activo dentro del rango pedido
 
+    const dias = Math.round((new Date(hasta+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000) + 1;
+    if (dias < minDias) return; // su ventana disponible ya es más corta que el mínimo — se descarta sin revisar día por día
+
     const mapaDias = porEmpleado[emp.key] || {};
-    const rachas = [];
-    let inicioRacha = null, finRacha = null;
     const cursor = new Date(desde + "T00:00:00");
     const fin = new Date(hasta + "T00:00:00");
+    let interrumpido = false;
     while (cursor <= fin){
       const iso = isoDeFechaLocal(cursor);
-      const tipo = mapaDias[iso] || "laboral";
-      if (tipo === "laboral"){
-        if (!inicioRacha) inicioRacha = iso;
-        finRacha = iso;
-      } else {
-        if (inicioRacha) rachas.push({ inicio: inicioRacha, fin: finRacha });
-        inicioRacha = null; finRacha = null;
-      }
+      if (!TIPOS_DIA_NO_INTERRUMPEN_RACHA.has(mapaDias[iso] || "laboral")){ interrumpido = true; break; }
       cursor.setDate(cursor.getDate() + 1);
     }
-    if (inicioRacha) rachas.push({ inicio: inicioRacha, fin: finRacha });
+    if (interrumpido) return; // una ausencia real de por medio descarta a la persona, no se reporta una racha parcial
 
-    const rachasLargas = rachas.map(r => ({
-      ...r,
-      dias: Math.round((new Date(r.fin+"T00:00:00") - new Date(r.inicio+"T00:00:00")) / 86400000) + 1,
-    })).filter(r => r.dias >= minDias);
-
-    if (rachasLargas.length){
-      resultado.push({ key: emp.key, nombre: nombreCompletoEmpleado(emp), archivado: !!emp.ARCHIVADO, rachas: rachasLargas });
-    }
+    resultado.push({ key: emp.key, nombre: nombreCompletoEmpleado(emp), archivado: !!emp.ARCHIVADO, inicio: desde, fin: hasta, dias });
   });
-  resultado.sort((a,b) => Math.max(...b.rachas.map(r=>r.dias)) - Math.max(...a.rachas.map(r=>r.dias)));
+  resultado.sort((a,b) => b.dias - a.dias);
   return resultado;
 }
 
@@ -7846,7 +7845,7 @@ function abrirModalRachasLargas(){
   const hoy = isoDeFechaLocal(new Date());
   const hace90 = isoDeFechaLocal(new Date(Date.now() - 90*86400000));
   body.innerHTML = `
-    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:10px;">Busca empleados (activos o archivados) que trabajaron muchos días seguidos sin día libre, vacaciones, incapacidad o permiso de por medio, dentro de un rango de fechas — para identificar a quién dar un tip. Se recorta automáticamente a la fecha de ingreso de cada quien y, si ya salió, a su fecha de salida.</div>
+    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:10px;">Busca empleados (activos o archivados) cuya relación laboral estuvo continua TODO el rango, sin ninguna ausencia real de por medio — para identificar a quién dar un tip. Día libre, vacaciones, incapacidad, permiso sin goce y día de viaje SÍ cuentan como parte de la racha (son días laborales para este cálculo); solo una ausencia la corta, y la corta por completo (no se reporta un tramo parcial). Se recorta automáticamente a la fecha de ingreso de cada quien y, si ya salió, a su fecha de salida — si con eso la ventana queda más corta que el mínimo, esa persona ni se cuenta.</div>
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
       <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Desde</label><input type="date" id="rachas-desde" value="${hace90}"></div>
       <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Hasta</label><input type="date" id="rachas-hasta" value="${hoy}"></div>
@@ -7867,13 +7866,13 @@ async function buscarRachasLargas(){
   try{
     const encontrados = await calcularRachasLargasTrabajadas(desde, hasta, minimo);
     if (!encontrados.length){
-      resultado.innerHTML = `<div class="empty-state">Nadie llegó a ${minimo} días seguidos trabajados en ese rango.</div>`;
+      resultado.innerHTML = `<div class="empty-state">Nadie trabajó sin interrupción todo su tramo con al menos ${minimo} días en ese rango.</div>`;
       return;
     }
     resultado.innerHTML = `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">${encontrados.length} empleado(s) encontrado(s).</div>` +
       encontrados.map(e => `<div class="catalog-item" style="padding:8px 10px; margin-bottom:6px;">
         <div style="font-weight:700; color:var(--navy-deep);">${escapeHtml(e.nombre)}${e.archivado ? ` <span style="color:var(--ink-soft); font-size:10.5px; font-weight:400;">(archivado)</span>` : ""}</div>
-        ${e.rachas.map(r => `<div style="font-size:11.5px; color:var(--ink-soft);">🔥 ${r.dias} días seguidos: ${fmtFechaSimple(r.inicio)} → ${fmtFechaSimple(r.fin)}</div>`).join("")}
+        <div style="font-size:11.5px; color:var(--ink-soft);">🔥 ${e.dias} días seguidos: ${fmtFechaSimple(e.inicio)} → ${fmtFechaSimple(e.fin)}</div>
       </div>`).join("");
   }catch(err){
     resultado.innerHTML = `<div class="empty-state">No se pudo calcular: ${escapeHtml(err.message)}</div>`;
