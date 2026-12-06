@@ -3768,7 +3768,22 @@ async function saveCatalogItem(type){
     try{
       const existente = await window.storage.get(storageKey, false);
       if (existente && existente.value){
-        statusMsg(`Ya existe un registro con ese mismo nombre — si es otra persona, agregá un apellido o inicial que lo diferencie antes de guardar. Si es la misma persona, abrí su ficha existente y editala ahí en vez de crear una nueva.`, false);
+        // El bloqueo es por CLAVE (newKey, derivada con slugify), no por el
+        // nombre exacto — dos nombres que se ven distintos (ej. con coma,
+        // guion extra, o un espacio distinto) pueden generar la misma clave
+        // y chocar sin que la persona que guarda entienda por qué, porque el
+        // nombre que escribió no se parece en nada al que ya existe. Por eso
+        // el mensaje muestra el nombre real del registro que ya ocupa esa
+        // clave, en vez de un genérico "ya existe algo parecido".
+        let nombreExistente = newKey;
+        try{
+          const v = JSON.parse(existente.value);
+          nombreExistente = type === "empleados" ? nombreCompletoEmpleado(v) : (v[cfg.nameField] || newKey);
+        }catch(e){ /* se queda con la clave como respaldo */ }
+        const msg = type === "empleados"
+          ? `Ya existe un empleado llamado "${nombreExistente}" guardado con ese mismo nombre — si es otra persona, agregá un apellido o inicial que lo diferencie antes de guardar. Si es la misma persona, abrí su ficha existente y editala ahí en vez de crear una nueva.`
+          : `Ya existe un ${cfg.label} llamado "${nombreExistente}" guardado con un nombre que genera la misma clave interna — cambiá el nombre para diferenciarlo, o abrí el existente (en la lista de ${cfg.label}s) y editalo ahí en vez de crear uno nuevo.`;
+        statusMsg(msg, false);
         return;
       }
     }catch(e){ /* no existe todavía bajo esa clave: sigue */ }
@@ -4582,6 +4597,7 @@ async function renderCatalogTab(type){
       </div></div>
       <button class="btn" style="width:100%; margin-bottom:10px;" onclick="mostrarModalIncompletos()">👁️ Ver datos incompletos por empleado</button>
       <button class="btn" style="width:100%; margin-bottom:10px;" onclick="mostrarModalEstadoCuentas()">🔑 Ver estado de cuentas de acceso</button>
+      <button class="btn" style="width:100%; margin-bottom:10px;" onclick="abrirModalRachasLargas()">🔥 Rachas largas de días trabajados seguidos (para tips)</button>
       <div class="field" style="margin-bottom:10px;">
         <input type="text" id="empleados-search" placeholder="🔍 Buscar empleado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(empleadosSearchTerm)}" oninput="filtrarEmpleadosInput(this.value)">
       </div>
@@ -7753,6 +7769,115 @@ async function fusionarDuplicados(gi){
   }
   statusMsg(`Fusionado: "${nombreCompletoEmpleado(principal)}" — se eliminaron ${grupo.length - 1} duplicado(s).`);
   mostrarModalDuplicados();
+}
+
+// ---------- rachas largas de días trabajados seguidos (para dar tips) ----------
+// Incluye empleados archivados a propósito: alguien que ya salió del hotel
+// también pudo haber tenido una racha así mientras trabajó. La racha de cada
+// quien se recorta a su ventana real de empleo (nunca antes de
+// FECHA_INGRESO_EMP ni después de FECHA_ARCHIVADO si ya salió), cruzada con
+// el rango de fechas que se pida. Un día SIN ningún registro propio en
+// horas_extra dentro de esa ventana se asume "laboral" (trabajado) — mismo
+// criterio que ya usa el resto del sistema (ver "r.TIPO_DIA || 'laboral'"):
+// la gran mayoría de días normales nunca generan su propio registro, solo lo
+// generan los días con horas extra o los que se reclasificaron a día
+// libre/vacaciones/incapacidad/permiso sin goce/ausencia/viaje.
+async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDias){
+  const empleados = await cargarEmpleadosDB();
+  const registros = await listarRegistrosHorasExtra();
+  const porEmpleado = {};
+  registros.forEach(r => {
+    if (!r.EMPLEADO_KEY || !r.FECHA) return;
+    if (r.FECHA < fechaInicioISO || r.FECHA > fechaFinISO) return;
+    (porEmpleado[r.EMPLEADO_KEY] = porEmpleado[r.EMPLEADO_KEY] || {})[r.FECHA] = r.TIPO_DIA || "laboral";
+  });
+
+  const resultado = [];
+  empleados.forEach(emp => {
+    const ingreso = parsearFechaEmpleado(emp.FECHA_INGRESO_EMP);
+    const salida = emp.ARCHIVADO ? parsearFechaEmpleado(emp.FECHA_ARCHIVADO) : null;
+    let desde = fechaInicioISO;
+    let hasta = fechaFinISO;
+    if (ingreso){
+      const ingresoISO = isoDeFechaLocal(ingreso);
+      if (ingresoISO > desde) desde = ingresoISO;
+    }
+    if (salida){
+      const salidaISO = isoDeFechaLocal(salida);
+      if (salidaISO < hasta) hasta = salidaISO;
+    }
+    if (desde > hasta) return; // no estuvo activo dentro del rango pedido
+
+    const mapaDias = porEmpleado[emp.key] || {};
+    const rachas = [];
+    let inicioRacha = null, finRacha = null;
+    const cursor = new Date(desde + "T00:00:00");
+    const fin = new Date(hasta + "T00:00:00");
+    while (cursor <= fin){
+      const iso = isoDeFechaLocal(cursor);
+      const tipo = mapaDias[iso] || "laboral";
+      if (tipo === "laboral"){
+        if (!inicioRacha) inicioRacha = iso;
+        finRacha = iso;
+      } else {
+        if (inicioRacha) rachas.push({ inicio: inicioRacha, fin: finRacha });
+        inicioRacha = null; finRacha = null;
+      }
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    if (inicioRacha) rachas.push({ inicio: inicioRacha, fin: finRacha });
+
+    const rachasLargas = rachas.map(r => ({
+      ...r,
+      dias: Math.round((new Date(r.fin+"T00:00:00") - new Date(r.inicio+"T00:00:00")) / 86400000) + 1,
+    })).filter(r => r.dias >= minDias);
+
+    if (rachasLargas.length){
+      resultado.push({ key: emp.key, nombre: nombreCompletoEmpleado(emp), archivado: !!emp.ARCHIVADO, rachas: rachasLargas });
+    }
+  });
+  resultado.sort((a,b) => Math.max(...b.rachas.map(r=>r.dias)) - Math.max(...a.rachas.map(r=>r.dias)));
+  return resultado;
+}
+
+function abrirModalRachasLargas(){
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "🔥 Rachas largas de días trabajados seguidos";
+  const body = document.getElementById("modal-incompletos-body");
+  const hoy = isoDeFechaLocal(new Date());
+  const hace90 = isoDeFechaLocal(new Date(Date.now() - 90*86400000));
+  body.innerHTML = `
+    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:10px;">Busca empleados (activos o archivados) que trabajaron muchos días seguidos sin día libre, vacaciones, incapacidad o permiso de por medio, dentro de un rango de fechas — para identificar a quién dar un tip. Se recorta automáticamente a la fecha de ingreso de cada quien y, si ya salió, a su fecha de salida.</div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+      <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Desde</label><input type="date" id="rachas-desde" value="${hace90}"></div>
+      <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Hasta</label><input type="date" id="rachas-hasta" value="${hoy}"></div>
+      <div class="field" style="flex:1 1 100px; margin-bottom:0;"><label>Mínimo de días seguidos</label><input type="number" id="rachas-minimo" value="25" min="1"></div>
+    </div>
+    <button class="btn primary" onclick="buscarRachasLargas()">🔍 Buscar</button>
+    <div id="rachas-resultado" style="margin-top:12px;"></div>`;
+  document.getElementById("modal-incompletos").classList.add("open");
+}
+
+async function buscarRachasLargas(){
+  const desde = document.getElementById("rachas-desde").value;
+  const hasta = document.getElementById("rachas-hasta").value;
+  const minimo = parseInt(document.getElementById("rachas-minimo").value, 10) || 25;
+  const resultado = document.getElementById("rachas-resultado");
+  if (!desde || !hasta || desde > hasta){ resultado.innerHTML = `<div class="empty-state">Revisá las fechas — "Desde" debe ser antes o igual a "Hasta".</div>`; return; }
+  resultado.innerHTML = `<div class="empty-state">Buscando…</div>`;
+  try{
+    const encontrados = await calcularRachasLargasTrabajadas(desde, hasta, minimo);
+    if (!encontrados.length){
+      resultado.innerHTML = `<div class="empty-state">Nadie llegó a ${minimo} días seguidos trabajados en ese rango.</div>`;
+      return;
+    }
+    resultado.innerHTML = `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">${encontrados.length} empleado(s) encontrado(s).</div>` +
+      encontrados.map(e => `<div class="catalog-item" style="padding:8px 10px; margin-bottom:6px;">
+        <div style="font-weight:700; color:var(--navy-deep);">${escapeHtml(e.nombre)}${e.archivado ? ` <span style="color:var(--ink-soft); font-size:10.5px; font-weight:400;">(archivado)</span>` : ""}</div>
+        ${e.rachas.map(r => `<div style="font-size:11.5px; color:var(--ink-soft);">🔥 ${r.dias} días seguidos: ${fmtFechaSimple(r.inicio)} → ${fmtFechaSimple(r.fin)}</div>`).join("")}
+      </div>`).join("");
+  }catch(err){
+    resultado.innerHTML = `<div class="empty-state">No se pudo calcular: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 function renderFaqLaboral(){
