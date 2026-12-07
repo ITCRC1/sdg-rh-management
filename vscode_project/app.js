@@ -7776,37 +7776,18 @@ async function fusionarDuplicados(gi){
 // también pudo haber tenido una racha así mientras trabajó. La ventana de
 // cada quien se recorta a su empleo real (nunca antes de FECHA_INGRESO_EMP
 // ni después de FECHA_ARCHIVADO si ya salió), cruzada con el rango de fechas
-// que se pida. NO se buscan tramos parciales dentro de esa ventana: tiene
-// que estar cubierta TODA sin ningún corte — solo una "ausencia" (falta real,
-// sin justificar) corta la racha; día libre, vacaciones, incapacidad, permiso
-// sin goce y día de viaje SÍ cuentan como parte de la racha (son días
-// laborales para este cálculo: la relación laboral sigue continua mientras
-// están autorizados, aunque esos días puntuales no se hayan trabajado
-// físicamente) — un solo día de AUSENCIA de por medio descarta a la persona
-// por completo, no se reporta una racha más corta. Si la ventana ya
-// recortada es más angosta que el mínimo pedido (típico de un archivado que
-// salió pronto dentro del rango), ni se revisa día por día: se descarta
-// directo.
-// Un día SIN ningún registro propio en horas_extra dentro de la ventana se
-// asume "laboral" (trabajado) — mismo criterio que ya usa el resto del
-// sistema (ver "r.TIPO_DIA || 'laboral'"): la gran mayoría de días normales
-// nunca generan su propio registro, solo lo generan los días con horas
-// extra o los que se reclasificaron a otro TIPO_DIA.
-const TIPOS_DIA_NO_INTERRUMPEN_RACHA = new Set(["laboral", "dia_libre", "libre", "vacaciones", "incapacidad", "permiso_sin_goce", "dia_viaje"]);
-// Devuelve { cumplen, noCumplen } — a los que NO cumplen también se les
-// calcula cuántos días consecutivos sí lograron (antes de la ausencia que
-// los cortó, o el tamaño de su ventana si ni siquiera alcanzaba el mínimo),
-// para poder revisar el porqué de cada quien en vez de solo descartarlo en
-// silencio.
+// que se pida. Dentro de esa ventana NADA la interrumpe — ni ausencias, ni
+// días libres (otorgados o pendientes), ni vacaciones, ni incapacidad, ni
+// permiso sin goce: todos cuentan como días laborales para este cálculo,
+// porque la relación laboral sigue continua mientras la persona siga
+// contratada. Lo único que de verdad corta la racha es quedar FUERA de la
+// ventana de empleo (antes de ingresar, o después de haber salido si ya está
+// archivado). Por eso no hace falta revisar los registros de horas_extra día
+// por día: el resultado es simplemente el largo de esa ventana. Si la
+// ventana ya recortada es más angosta que el mínimo pedido (típico de un
+// archivado que salió pronto dentro del rango), se descarta directo.
 async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDias){
   const empleados = await cargarEmpleadosDB();
-  const registros = await listarRegistrosHorasExtra();
-  const porEmpleado = {};
-  registros.forEach(r => {
-    if (!r.EMPLEADO_KEY || !r.FECHA) return;
-    if (r.FECHA < fechaInicioISO || r.FECHA > fechaFinISO) return;
-    (porEmpleado[r.EMPLEADO_KEY] = porEmpleado[r.EMPLEADO_KEY] || {})[r.FECHA] = r.TIPO_DIA || "laboral";
-  });
 
   const cumplen = [];
   const noCumplen = [];
@@ -7830,27 +7811,11 @@ async function calcularRachasLargasTrabajadas(fechaInicioISO, fechaFinISO, minDi
       return;
     }
 
-    const ventanaDias = Math.round((new Date(hasta+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000) + 1;
-    const mapaDias = porEmpleado[emp.key] || {};
-    const cursor = new Date(desde + "T00:00:00");
-    const fin = new Date(hasta + "T00:00:00");
-    let fechaAusencia = null;
-    while (cursor <= fin){
-      const iso = isoDeFechaLocal(cursor);
-      if (!TIPOS_DIA_NO_INTERRUMPEN_RACHA.has(mapaDias[iso] || "laboral")){ fechaAusencia = iso; break; }
-      cursor.setDate(cursor.getDate() + 1);
-    }
-
-    if (!fechaAusencia && ventanaDias >= minDias){
-      cumplen.push({ key: emp.key, nombre, archivado, inicio: desde, fin: hasta, dias: ventanaDias });
-      return;
-    }
-
-    if (fechaAusencia){
-      const diasLogrados = Math.round((new Date(fechaAusencia+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000);
-      noCumplen.push({ key: emp.key, nombre, archivado, dias: diasLogrados, motivo: `Ausencia el ${fmtFechaSimple(fechaAusencia)} — solo ${diasLogrados} día(s) seguido(s) antes de esa fecha.` });
+    const dias = Math.round((new Date(hasta+"T00:00:00") - new Date(desde+"T00:00:00")) / 86400000) + 1;
+    if (dias >= minDias){
+      cumplen.push({ key: emp.key, nombre, archivado, inicio: desde, fin: hasta, dias });
     } else {
-      noCumplen.push({ key: emp.key, nombre, archivado, dias: ventanaDias, motivo: `Su ventana disponible en el rango es de ${ventanaDias} día(s) — no alcanza el mínimo de ${minDias}.` });
+      noCumplen.push({ key: emp.key, nombre, archivado, dias, motivo: `Su ventana disponible en el rango es de ${dias} día(s) — no alcanza el mínimo de ${minDias}.` });
     }
   });
   cumplen.sort((a,b) => b.dias - a.dias);
@@ -7864,7 +7829,7 @@ function abrirModalRachasLargas(){
   const hoy = isoDeFechaLocal(new Date());
   const hace90 = isoDeFechaLocal(new Date(Date.now() - 90*86400000));
   body.innerHTML = `
-    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:10px;">Busca empleados (activos o archivados) cuya relación laboral estuvo continua TODO el rango, sin ninguna ausencia real de por medio — para identificar a quién dar un tip. Día libre, vacaciones, incapacidad, permiso sin goce y día de viaje SÍ cuentan como parte de la racha (son días laborales para este cálculo); solo una ausencia la corta, y la corta por completo (no se reporta un tramo parcial). Se recorta automáticamente a la fecha de ingreso de cada quien y, si ya salió, a su fecha de salida — si con eso la ventana queda más corta que el mínimo, esa persona ni se cuenta.</div>
+    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:10px;">Busca empleados (activos o archivados) cuya relación laboral estuvo continua TODO el rango — para identificar a quién dar un tip. Ausencias, días libres (otorgados o pendientes), vacaciones, incapacidad y permiso sin goce cuentan todos como días laborales para este cálculo: nada de eso corta la racha, solo importa el tramo real de empleo. Se recorta automáticamente a la fecha de ingreso de cada quien y, si ya salió, a su fecha de salida — si con eso la ventana queda más corta que el mínimo, esa persona ni se cuenta.</div>
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
       <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Desde</label><input type="date" id="rachas-desde" value="${hace90}"></div>
       <div class="field" style="flex:1 1 140px; margin-bottom:0;"><label>Hasta</label><input type="date" id="rachas-hasta" value="${hoy}"></div>
