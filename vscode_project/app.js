@@ -12511,6 +12511,18 @@ async function crearFeriadosSinMarcaDelReloj(desdeISO, hastaISO, empKeysFiltro){
 async function relojEnviarAHorasExtras(){
   const v = relojCtx && relojCtx.vista;
   if (!v || !window.sdgApi.puedeEditar()) return;
+  // Las cajas Desde/Hasta no aplican el rango solas — hace falta darle a
+  // "Ver" (relojAplicarRango) para que relojCtx.desde/hasta (lo que de
+  // verdad se usa acá abajo) se actualice. Si alguien cambia las fechas y
+  // manda sin pasar por "Ver", el aviso de confirmación terminaría mostrando
+  // fechas distintas a las que se ven escritas en pantalla — mejor frenar acá
+  // con un mensaje claro que dejar que se envíe el rango viejo sin que se note.
+  const desdeInput = document.getElementById("reloj-desde");
+  const hastaInput = document.getElementById("reloj-hasta");
+  if (desdeInput && hastaInput && (desdeInput.value !== relojCtx.desde || hastaInput.value !== relojCtx.hasta)){
+    statusMsg(`Cambiaste las fechas pero no le diste "Ver" — el reporte cargado todavía es del ${fmtFechaSimple(relojCtx.desde)} al ${fmtFechaSimple(relojCtx.hasta)}. Dale "Ver" primero para cargar el ${fmtFechaSimple(desdeInput.value)} al ${fmtFechaSimple(hastaInput.value)}, y después enviá.`, false);
+    return;
+  }
   const seleccionadas = v.personas.filter(p => relojCtx.seleccionados && relojCtx.seleccionados.has(p.codigo));
   if (!seleccionadas.length){ statusMsg("Marcá al menos una persona (checkbox de su tarjeta, o 'Seleccionar todos') antes de enviar.", false); return; }
   const eventos = [];
