@@ -11611,7 +11611,37 @@ function relojAplicarRango(){
   relojCtx.desde = desde;
   relojCtx.hasta = hasta;
   relojCtx.pagina = 1;
+  // Rango nuevo = revisión nueva: arranca con todos seleccionados de nuevo,
+  // en vez de arrastrar destildes de un rango anterior que ya no aplican.
+  relojCtx.seleccionados = null;
+  relojCtx._codigosVistos = null;
   renderRelojPanel();
+}
+
+// Quién queda marcado para "📤 Enviar a Horas extras" — a diferencia del
+// buscador (que solo oculta/muestra en pantalla), esto si decide a quién se
+// le mandan las marcas. Por persona (relojToggleSeleccion, ver checkbox de
+// cada tarjeta en relojPintarPersonas) o todos de un golpe.
+function relojToggleSeleccion(codigo){
+  if (!relojCtx) return;
+  if (!relojCtx.seleccionados) relojCtx.seleccionados = new Set();
+  if (relojCtx.seleccionados.has(codigo)) relojCtx.seleccionados.delete(codigo);
+  else relojCtx.seleccionados.add(codigo);
+  relojActualizarContadorSeleccion();
+}
+
+function relojSeleccionarTodos(marcar){
+  if (!relojCtx || !relojCtx.vista) return;
+  if (!relojCtx.seleccionados) relojCtx.seleccionados = new Set();
+  relojCtx.vista.personas.forEach(p => { if (marcar) relojCtx.seleccionados.add(p.codigo); else relojCtx.seleccionados.delete(p.codigo); });
+  relojPintarPersonas();
+}
+
+function relojActualizarContadorSeleccion(){
+  const span = document.getElementById("reloj-contador-seleccion");
+  if (!span || !relojCtx || !relojCtx.vista) return;
+  const n = relojCtx.seleccionados ? relojCtx.seleccionados.size : 0;
+  span.textContent = `(${n} de ${relojCtx.vista.personas.length})`;
 }
 
 async function renderRelojPanel(){
@@ -11652,6 +11682,21 @@ async function renderRelojPanel(){
   const v = relojCtx.vista;
   const puedeEditar = window.sdgApi.puedeEditar();
 
+  // Selección de a quién se le envían las marcas a Horas Extra: por defecto
+  // TODOS quedan marcados (mismo comportamiento que antes, un solo clic en
+  // "Enviar a Horas extras" sigue mandando a todos), pero ahora se puede
+  // destildar o usar "Deseleccionar todos" + marcar solo a quien se quiere
+  // revisar — relojEnviarAHorasExtras ya solo manda a quien esté en este Set.
+  // Solo se agrega como seleccionado la primera vez que se ve un código (acá,
+  // en relojAplicarRango se limpia para arrancar en "todos" de nuevo con cada
+  // rango nuevo) — así un destilde no se pierde si el panel se vuelve a
+  // pintar solo (ej. tras corregir una marca), pero si cambia el rango sí
+  // arranca limpio.
+  if (!relojCtx.seleccionados) relojCtx.seleccionados = new Set();
+  const codigosVistos = relojCtx._codigosVistos || new Set();
+  v.personas.forEach(p => { if (!codigosVistos.has(p.codigo)) relojCtx.seleccionados.add(p.codigo); });
+  relojCtx._codigosVistos = new Set(v.personas.map(p => p.codigo));
+
   const ahora = relojAhoraPared();
   const horasSinMarcas = estado.ultimaMarca ? (ahora - estado.ultimaMarca) / 3600000 : Infinity;
   const relojAlDia = horasSinMarcas < RELOJ_HORAS_SIN_MARCAS_ALERTA;
@@ -11677,7 +11722,9 @@ async function renderRelojPanel(){
       ${puedeEditar ? `
       <div class="reloj-acciones reloj-acciones-sdg reloj-no-imprimir">
         <button class="btn" onclick="relojAbrirManual(null, null)">✎ Agregar marca manual</button>
-        <button class="btn gold" id="reloj-btn-enviar" onclick="relojEnviarAHorasExtras()">📤 Enviar a Horas extras</button>
+        <button class="btn" onclick="relojSeleccionarTodos(true)">☑ Seleccionar todos</button>
+        <button class="btn" onclick="relojSeleccionarTodos(false)">☐ Deseleccionar todos</button>
+        <button class="btn gold" id="reloj-btn-enviar" onclick="relojEnviarAHorasExtras()">📤 Enviar a Horas extras <span id="reloj-contador-seleccion"></span></button>
         <button class="btn" onclick="relojEscanearDiscrepancias()">🔍 Buscar horas no reflejadas</button>
       </div>
       <div class="reloj-no-imprimir" id="reloj-discrepancias"></div>` : ""}
@@ -11899,6 +11946,7 @@ function relojPintarPersonas(){
   if (!cont || !relojCtx || !relojCtx.vista) return;
   const puedeEditar = window.sdgApi.puedeEditar();
   const visibles = relojPersonasVisibles();
+  relojActualizarContadorSeleccion();
 
   // Las tarjetas cuentan lo que se ve, como el reporte anterior (que las
   // calculaba después de aplicar el buscador y "Solo días incompletos").
@@ -11964,9 +12012,17 @@ function relojPintarPersonas(){
       ? `<span class="reloj-badge warn reloj-no-imprimir">Su número lo tiene otra ficha</span>`
       : `<span class="reloj-badge warn reloj-no-imprimir">Sin ficha en SDG</span>`;
     const incompletos = p.dias.filter(d => !d.completo).length;
+    const codigoEsc = String(p.codigo).replace(/'/g, "\\'");
+    const seleccionada = !!(relojCtx.seleccionados && relojCtx.seleccionados.has(p.codigo));
+    const checkboxSeleccion = puedeEditar
+      ? `<label class="reloj-check reloj-no-imprimir" title="Marcá o destildá a esta persona para que 'Enviar a Horas extras' la incluya o no.">
+           <input type="checkbox" ${seleccionada ? "checked" : ""} onchange="relojToggleSeleccion('${codigoEsc}')"> Enviar esta persona
+         </label>`
+      : "";
     return `
       <section class="section-card reloj-persona">
         <header class="reloj-persona-cab">
+          ${checkboxSeleccion}
           <span class="reloj-persona-nombre">${escapeHtml(p.nombre)}</span>
           ${etiquetaFicha}
           <span class="reloj-persona-meta">PersonID ${escapeHtml(p.codigo || "-")}${p.codigoPlanilla ? ` · Código ${escapeHtml(p.codigoPlanilla)}` : ""}</span>
@@ -12386,7 +12442,12 @@ function relojImprimir(){
 // (con marca, ya reclasificado a día libre/vacaciones/incapacidad/permiso,
 // o ya decidido) — en ese caso no se toca. Jefatura/gerencia puede
 // reclasificarlo a mano después si en realidad no laboró.
-async function crearFeriadosSinMarcaDelReloj(desdeISO, hastaISO){
+// empKeysFiltro (opcional): si se pasa un Set de claves de empleado, solo se
+// revisan esos — para cuando "Enviar a Horas extras" se usó con una
+// selección parcial de personas (ver relojEnviarAHorasExtras), no tendría
+// sentido tocar el feriado de alguien que a propósito se dejó fuera de ese
+// envío en particular.
+async function crearFeriadosSinMarcaDelReloj(desdeISO, hastaISO, empKeysFiltro){
   const feriadosEnRango = [];
   const anioDesde = new Date(desdeISO + "T00:00:00").getFullYear();
   const anioHasta = new Date(hastaISO + "T00:00:00").getFullYear();
@@ -12406,6 +12467,7 @@ async function crearFeriadosSinMarcaDelReloj(desdeISO, hastaISO){
 
   let creados = 0;
   for (const emp of empleados){
+    if (empKeysFiltro && !empKeysFiltro.has(emp.key)) continue;
     if (emp.ARCHIVADO || esEmpleadoConfianza(emp)) continue;
     const ingreso = parsearFechaEmpleado(emp.FECHA_INGRESO_EMP);
     const ingresoISO = ingreso ? isoDeFechaLocal(ingreso) : null;
@@ -12436,22 +12498,35 @@ async function crearFeriadosSinMarcaDelReloj(desdeISO, hastaISO){
 }
 
 // ---------- Enviar a Horas extras ----------
-// Siempre manda el rango COMPLETO, sin importar el buscador: filtrar a
-// medias haría que guardarFilasHorasExtra marcara como ausencia a quien
-// simplemente no estaba en pantalla. Manda las marcas que el reporte USA
-// (sin anuladas ni repetidas) y en minuto cerrado, para que Horas extras
-// calcule sobre lo mismo que la persona ve en pantalla.
+// Manda solo a quien esté marcado en relojCtx.seleccionados (checkbox de
+// cada tarjeta / "Seleccionar todos" — ver relojPintarPersonas,
+// relojToggleSeleccion, relojSeleccionarTodos), nunca según el buscador: el
+// buscador solo oculta/muestra en pantalla, y dejarlo aplicado sin querer no
+// debería cambiar a quién se le envían marcas. detectarAusenciasDelArchivo
+// (dentro de guardarFilasHorasExtra) solo marca "ausencia" a quien de verdad
+// aparece en este envío, así que una selección parcial es segura: a quien
+// se deja fuera simplemente no se le toca nada todavía. Manda las marcas que
+// el reporte USA (sin anuladas ni repetidas) y en minuto cerrado, para que
+// Horas extras calcule sobre lo mismo que la persona ve en pantalla.
 async function relojEnviarAHorasExtras(){
   const v = relojCtx && relojCtx.vista;
   if (!v || !window.sdgApi.puedeEditar()) return;
+  const seleccionadas = v.personas.filter(p => relojCtx.seleccionados && relojCtx.seleccionados.has(p.codigo));
+  if (!seleccionadas.length){ statusMsg("Marcá al menos una persona (checkbox de su tarjeta, o 'Seleccionar todos') antes de enviar.", false); return; }
   const eventos = [];
-  v.personas.forEach(p => p.dias.forEach(d => d.usadas.forEach(m => {
+  seleccionadas.forEach(p => p.dias.forEach(d => d.usadas.forEach(m => {
     eventos.push({ codigo: m.codigo, nombre: m.nombre, fecha: m.fecha, ts: Math.floor(m.ts / 60000) * 60000 });
   })));
-  if (!eventos.length){ statusMsg("No hay marcas válidas en ese rango.", false); return; }
-  const incompletos = v.personas.reduce((s, p) => s + p.dias.filter(d => !d.completo).length, 0);
-  const sinFicha = v.personas.filter(p => !p.ficha).length;
-  const aviso = `Se enviarán las marcas del ${fmtFechaSimple(relojCtx.desde)} al ${fmtFechaSimple(relojCtx.hasta)} de las ${v.personas.length} personas del rango (el buscador no se aplica).`
+  if (!eventos.length){ statusMsg("No hay marcas válidas en ese rango para quien está seleccionado.", false); return; }
+  const incompletos = seleccionadas.reduce((s, p) => s + p.dias.filter(d => !d.completo).length, 0);
+  const sinFicha = seleccionadas.filter(p => !p.ficha).length;
+  const todas = seleccionadas.length === v.personas.length;
+  const quienes = todas
+    ? `las ${v.personas.length} personas del rango`
+    : seleccionadas.length <= 5
+      ? `${seleccionadas.length} persona(s): ${seleccionadas.map(p => p.nombre).join(", ")}`
+      : `${seleccionadas.length} de las ${v.personas.length} personas del rango (seleccionadas a mano)`;
+  const aviso = `Se enviarán las marcas del ${fmtFechaSimple(relojCtx.desde)} al ${fmtFechaSimple(relojCtx.hasta)} de ${quienes}.`
     + (incompletos ? `\n\n${incompletos} día(s) están incompletos (falta una salida). Puedes corregirlos aquí antes de enviar, o completarlos después en Horas extras.` : "")
     + (sinFicha ? `\n\n${sinFicha} persona(s) no tienen ficha en SDG y quedarán en "Sin identificar".` : "")
     + `\n\nLos días que ya tienen una decisión (aprobada o rechazada) no se tocan. ¿Continuar?`;
@@ -12467,22 +12542,31 @@ async function relojEnviarAHorasExtras(){
     // Cada fila lleva la ficha que resolvió el reporte, para que Horas extras
     // asigne exactamente a quien ve la persona en pantalla.
     const fichaPorCodigo = {};
-    v.personas.forEach(p => { fichaPorCodigo[p.codigo] = p.ficha ? p.ficha.key : ""; });
+    seleccionadas.forEach(p => { fichaPorCodigo[p.codigo] = p.ficha ? p.ficha.key : ""; });
     filas.forEach(f => { f.FICHA_RELOJ = fichaPorCodigo[f.CODIGO] || ""; });
     const r = await guardarFilasHorasExtra(filas, `Reloj marcador ${relojCtx.desde} a ${relojCtx.hasta}`);
     // El reloj, a diferencia de una importación de archivo completo, nunca
     // genera un registro para un día sin NINGUNA marca (no compara contra
     // un turno esperado) — así que un feriado de ley sin marcar quedaba
     // invisible para la planilla en vez de presumirse trabajado. Este
-    // chequeo aparte cierra ese hueco.
-    const feriadosCreados = await crearFeriadosSinMarcaDelReloj(relojCtx.desde, relojCtx.hasta);
+    // chequeo aparte cierra ese hueco — acotado a quien se seleccionó, igual
+    // que el resto del envío.
+    const empKeysSeleccionadas = new Set(seleccionadas.filter(p => p.ficha).map(p => p.ficha.key));
+    const feriadosCreados = await crearFeriadosSinMarcaDelReloj(relojCtx.desde, relojCtx.hasta, empKeysSeleccionadas);
     statusMsg(mensajeResultadoHorasExtra(r, turnosSinMarcar, sinPar, true)
       + (feriadosCreados ? ` ${feriadosCreados} feriado(s) sin ninguna marca se agregaron como día laboral (día doble) — revísalos.` : "")
       + " Revísalos en Planilla → Horas extras.");
   }catch(e){
     statusMsg(e.message || "No se pudo enviar a Horas extras.", false);
   }finally{
-    if (btn){ btn.disabled = false; btn.textContent = "📤 Enviar a Horas extras"; }
+    // btn.textContent borraría el <span id="reloj-contador-seleccion"> que
+    // vive dentro del botón (ver renderRelojPanel) — innerHTML lo recrea y
+    // relojActualizarContadorSeleccion lo vuelve a llenar.
+    if (btn){
+      btn.disabled = false;
+      btn.innerHTML = `📤 Enviar a Horas extras <span id="reloj-contador-seleccion"></span>`;
+      relojActualizarContadorSeleccion();
+    }
   }
 }
 
