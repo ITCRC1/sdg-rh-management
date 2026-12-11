@@ -5897,6 +5897,19 @@ function compararPorApellido(a, b){
   return apellidoParaOrden(a).localeCompare(apellidoParaOrden(b), "es");
 }
 
+// Para la lista de archivados (ver renderArchivoList) ordenada por "salida
+// más reciente primero" — quien no tiene FECHA_ARCHIVADO (archivado antes de
+// que ese campo existiera, o inconsistencia de datos) se manda al final en
+// vez de ordenar como si fuera el más antiguo.
+function compararPorSalidaReciente(a, b){
+  const da = parsearFechaEmpleado(a.FECHA_ARCHIVADO);
+  const db = parsearFechaEmpleado(b.FECHA_ARCHIVADO);
+  if (!da && !db) return 0;
+  if (!da) return 1;
+  if (!db) return -1;
+  return db - da;
+}
+
 // Nombre legal completo de un empleado, en el orden que usa el negocio
 // (Apellidos primero, igual que en las colillas de pago y la cédula):
 // APELLIDOS_EMP (ej. "QUIROS MORA") + NOMBRE_EMP (solo el nombre de pila,
@@ -15938,6 +15951,7 @@ let contractsSearchTerm = "";
 let contractsSortMode = "recientes"; // "recientes" | "nombre"
 let empleadosSearchTerm = "";
 let archivoSearchTerm = "";
+let archivoOrden = "apellido"; // "apellido" | "reciente" — ver renderArchivoList
 let puestosSearchTerm = "";
 let empleadosOrden = "nombre_asc"; // nombre_asc | nombre_desc | fecha_reciente | fecha_antigua
 let empleadosFiltroContrato = "todos"; // todos | con | sin
@@ -15998,6 +16012,11 @@ const _renderArchivoBuscadoDebounced = debounce(async function(){
 function filtrarArchivoInput(val){
   archivoSearchTerm = val.toLowerCase();
   _renderArchivoBuscadoDebounced();
+}
+
+function cambiarOrdenArchivo(valor){
+  archivoOrden = valor;
+  renderArchivoList();
 }
 
 const _renderPuestosBuscadoDebounced = debounce(async function(){
@@ -28019,8 +28038,16 @@ async function renderArchivoList(){
       <button class="btn" onclick="abrirModalEliminadosRecientes()">🗑️ Ver documentos eliminados</button>
       <button class="btn" onclick="abrirModalInvestigarClave()">🔍 Investigar un expediente (ej. no aparece en ningún lado)</button>
     </div>
-    <div class="field" style="margin-bottom:10px;">
-      <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+      <div class="field" style="flex:1 1 260px; margin-bottom:0;">
+        <input type="text" id="archivo-search" placeholder="🔍 Buscar archivado por nombre, puesto, cédula o número de empleado…" value="${escapeHtml(archivoSearchTerm)}" oninput="filtrarArchivoInput(this.value)">
+      </div>
+      <div class="field" style="flex:0 0 220px; margin-bottom:0;">
+        <select onchange="cambiarOrdenArchivo(this.value)">
+          <option value="apellido"${archivoOrden === "apellido" ? " selected" : ""}>Orden: Apellido (A-Z)</option>
+          <option value="reciente"${archivoOrden === "reciente" ? " selected" : ""}>Orden: Salida más reciente</option>
+        </select>
+      </div>
     </div>`;
     if (archivados.length === 0){
       panel.innerHTML = buscadorHtml + `<div class="empty-state">No hay empleados archivados todavía. Cuando archives una salida desde Empleados, aparecerá aquí.</div>`;
@@ -28039,11 +28066,15 @@ async function renderArchivoList(){
       panel.innerHTML = buscadorHtml + `<div class="empty-state">Ningún empleado archivado coincide con la búsqueda.</div>`;
       return;
     }
-    // Orden alfabético por apellido (igual que la lista de activos, ver
-    // compararPorApellido) — antes quedaban en el orden que devolvía el
-    // storage (ni por fecha ni por nombre), así que encontrar a alguien a
-    // simple vista entre decenas de archivados era prácticamente a ciegas.
-    panel.innerHTML = buscadorHtml + archivadosFiltrados.slice().sort(compararPorApellido).map(it => {
+    // Orden alfabético por apellido por defecto (igual que la lista de
+    // activos, ver compararPorApellido) — antes quedaban en el orden que
+    // devolvía el storage (ni por fecha ni por nombre), así que encontrar a
+    // alguien a simple vista entre decenas de archivados era prácticamente a
+    // ciegas. El selector de orden (archivoOrden) permite cambiar a "salida
+    // más reciente primero" para revisar las bajas recientes sin tener que
+    // buscarlas por nombre una por una.
+    const comparador = archivoOrden === "reciente" ? compararPorSalidaReciente : compararPorApellido;
+    panel.innerHTML = buscadorHtml + archivadosFiltrados.slice().sort(comparador).map(it => {
       const k2 = it.key.replace(/'/g,"\\'");
       const fechaProcesoTxt = it.FECHA_PROCESO_ARCHIVO ? fmtFecha(it.FECHA_PROCESO_ARCHIVO + "T00:00:00") : "";
       const meta = [it.DEPARTAMENTO_EMP, it.IDENTIFICACION_EMP, it.FECHA_ARCHIVADO ? "Salida: " + it.FECHA_ARCHIVADO : "",
