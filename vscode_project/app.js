@@ -13083,8 +13083,37 @@ function calcularResumenQuincena(registros, empleados, rango, datosDesdeISO, dat
     // día libre, permiso, incapacidad), esos TIPO_DIA nunca llegan a
     // "ausencia" y quedan fuera de este conteo — siguen sin generar el
     // recargo, solo se pagan sencillos como cualquier feriado no trabajado.
-    const diasFeriadosTrabajados = delEmpleadoEnRangoHoras
-      .filter(r => esDiaBaseDePago(r.FECHA) && (r.TIPO_DIA === "laboral" || r.TIPO_DIA === "ausencia") && feriadoLeyEnFecha(r.FECHA)).length;
+    //
+    // Confianza (Art. 143 CT) es un caso aparte: el comentario de arriba dice
+    // que el día doble "le sigue aplicando igual que a cualquiera", pero eso
+    // depende de que exista un registro "laboral"/"ausencia" para ese
+    // feriado — y a confianza NUNCA se le crea ese registro solo, porque no
+    // marca asistencia (crearFeriadosSinMarcaDelReloj y
+    // detectarAusenciasDelArchivo lo saltan a propósito, ver
+    // esEmpleadoConfianza) y nunca aparece en el reloj ni en un archivo de
+    // marcación para que algo se dispare. Caso real reportado: una persona de
+    // confianza que no marca, sin ninguna incapacidad/permiso/vacación/día
+    // libre registrado ese feriado tampoco — queda sin NINGÚN registro, ni de
+    // trabajado ni de ausente, y el recargo nunca aparece aunque sí le tocaba
+    // trabajar. Acá se corrige: para confianza, un feriado CUENTA como
+    // trabajado si no hay ningún registro ese día, o si el que hay es
+    // "laboral"/"ausencia" — y se EXCLUYE si hay un registro de otro tipo
+    // (vacaciones, día libre, incapacidad, permiso sin goce), exactamente
+    // igual que para cualquier otro empleado.
+    const diasFeriadosTrabajados = confianza
+      ? (() => {
+          const registroPorFecha = new Map(delEmpleadoEnRangoHoras.map(r => [r.FECHA, r]));
+          let total = 0;
+          for (let d = new Date(inicioHorasISO + "T00:00:00"); isoDeFechaLocal(d) <= finHorasISO; d.setDate(d.getDate() + 1)){
+            const fecha = isoDeFechaLocal(d);
+            if (!esDiaBaseDePago(fecha) || !feriadoLeyEnFecha(fecha)) continue;
+            const r = registroPorFecha.get(fecha);
+            if (!r || r.TIPO_DIA === "laboral" || r.TIPO_DIA === "ausencia") total++;
+          }
+          return total;
+        })()
+      : delEmpleadoEnRangoHoras
+          .filter(r => esDiaBaseDePago(r.FECHA) && (r.TIPO_DIA === "laboral" || r.TIPO_DIA === "ausencia") && feriadoLeyEnFecha(r.FECHA)).length;
     const descPorTipo = {};
     let totalDescuento = 0;
     let diasLibresQuincena = 0;
