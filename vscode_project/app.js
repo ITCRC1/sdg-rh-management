@@ -10184,11 +10184,20 @@ const TARIFA_HORAS_EXTRA = 1.5;
 // Arts. 147-148 CT: estos feriados se pagan SIEMPRE, se trabajen o no; si se
 // trabajan, el día se paga doble y las horas extra de ese día se pagan
 // triple (1.5x normal × 2, el mismo recargo que el día). A propósito NO se
-// incluyen los feriados facultativos/no obligatorios (2 de agosto, y los
-// que la Ley 9875 trasladó a lunes por fomento turístico, ej. 31 de
-// agosto/1 de diciembre) — esos no llevan pago ni recargo garantizado por
-// ley; cada empresa decide aparte si los reconoce, así que mezclarlos acá
-// pagaría de más sin que la ley lo exija.
+// incluyen los feriados facultativos/no obligatorios de verdad (2 de
+// agosto, 31 de agosto) — esos no llevan pago ni recargo garantizado por
+// ley para nadie; cada empresa decide aparte si los reconoce, así que
+// mezclarlos acá pagaría de más sin que la ley lo exija.
+// 1° de diciembre (Día de la Abolición del Ejército, Ley 9803 de 2020 que
+// reformó el art. 148 CT) SÍ se incluye, aunque es "de pago no obligatorio":
+// esa etiqueta solo cambia la regla para quien cobra semanal/por día (si no
+// lo trabaja, no se le paga; si es obligatorio sí se le paga aunque no
+// trabaje). Para personal mensual/quincenal — que es todo el personal de
+// este sistema — un feriado no obligatorio trabajado se paga exactamente
+// igual que uno obligatorio: salario sencillo adicional sobre el regular
+// (doble), y triple en las horas que excedan la jornada ordinaria ese día
+// (criterio MTSS-DAJ-AER-1076-2025, Arts. 147-152 CT). Antes este archivo
+// decía que no llevaba recargo — eso era incorrecto para mensual/quincenal.
 const FERIADOS_LEY_CR_FIJOS = [
   { mes: 1, dia: 1, label: "Año Nuevo" },
   { mes: 4, dia: 11, label: "Día de Juan Santamaría" },
@@ -10196,6 +10205,7 @@ const FERIADOS_LEY_CR_FIJOS = [
   { mes: 7, dia: 25, label: "Anexión del Partido de Nicoya" },
   { mes: 8, dia: 15, label: "Día de la Madre" },
   { mes: 9, dia: 15, label: "Día de la Independencia" },
+  { mes: 12, dia: 1, label: "Día de la Abolición del Ejército" },
   { mes: 12, dia: 25, label: "Navidad" },
 ];
 const TARIFA_HORAS_EXTRA_FERIADO = 3; // hora extra trabajada en feriado de pago obligatorio: pago triple
