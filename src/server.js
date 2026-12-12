@@ -75,6 +75,8 @@ app.use("/api/datos", datos);
 app.use("/api/historial", historial);
 app.use("/api/documentos", emitidos);
 app.use("/api/reloj", reloj);
+// Lecturas de solo consulta para otras apps (FinPlan), con llave propia.
+app.use("/api/servicio", require("./rutas-servicio"));
 
 app.use("/api", (req, res) => res.status(404).json({ error: "Ruta de API no encontrada." }));
 
