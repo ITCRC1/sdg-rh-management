@@ -23999,22 +23999,32 @@ async function marcarCorreccionSolicitudVista(key){
 
 // Jefatura no ve "✅ Días libres y vacaciones otorgados" (exclusivo de
 // gerencia/master, ver renderListaSolicitudesOtorgadas) — sin esto no tenía
-// forma de ver sus propias solicitudes ya aprobadas ni de pedir que
-// corrijan algo que mandó mal. Solo las de los tipos que de verdad se
-// solicitan (no cumpleaños, que se otorga directo y tiene su propia
-// corrección — ver abrirModalCorregirCumpleanos).
+// forma de ver los días ya otorgados a su equipo ni de pedir que corrijan
+// algo que quedó mal. Solo las de los tipos que de verdad se solicitan (no
+// cumpleaños, que se otorga directo y tiene su propia corrección — ver
+// abrirModalCorregirCumpleanos).
+//
+// ANTES filtraba además por s.SOLICITADO_POR === el email de quien está
+// logueada — eso dejaba a una jefatura "ver y corregir todo" si ella misma
+// mandó cada solicitud de su equipo, y a otra "no poder corregir nada en
+// general" si esos mismos días los había otorgado gerencia/master
+// directo (ver asignarAusenciaDirecta) o una jefatura anterior — exactamente
+// el mismo código, pero con un resultado que parecía un permiso distinto
+// según quién tecleó la solicitud originalmente, no según el puesto de
+// quien la mira ahora. `solicitudes` que llega acá YA viene acotado al
+// departamento de quien está logueada (ver solicitudesVisibles en
+// renderDiasLibresVacacionesPanel) — ese es el único filtro que hace falta,
+// igual que el resto de esta pantalla.
 function renderSolicitudesPropiasJefatura(solicitudes, empleadosPorKey, correccionesPorSolicitud){
-  const sesion = window.sdgApi && window.sdgApi.sesionActual();
-  const miEmail = sesion ? sesion.email : "";
-  const propias = solicitudes
-    .filter(s => s.ESTADO === "aprobada" && s.SOLICITADO_POR === miEmail && (s.TIPO === "vacaciones" || s.TIPO === "dia_libre" || s.TIPO === "dia_viaje" || s.TIPO === "permiso_sin_goce"))
+  const otorgados = solicitudes
+    .filter(s => s.ESTADO === "aprobada" && (s.TIPO === "vacaciones" || s.TIPO === "dia_libre" || s.TIPO === "dia_viaje" || s.TIPO === "permiso_sin_goce"))
     .sort((a,b) => (b.FECHA_INICIO||"").localeCompare(a.FECHA_INICIO||""))
     .slice(0, 20);
-  if (!propias.length) return "";
+  if (!otorgados.length) return "";
   return `<div class="section-card" style="margin-bottom:14px;"><div class="section-body">
-    <div style="font-weight:700; color:var(--navy-deep); margin-bottom:4px;">📋 Tus solicitudes ya aprobadas</div>
-    <div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">Si alguna quedó con la fecha o el tipo equivocado, pedí que la corrijan — gerencia/master lo revisa antes de aplicarlo.</div>
-    ${propias.map(s => {
+    <div style="font-weight:700; color:var(--navy-deep); margin-bottom:4px;">📋 Días otorgados a tu equipo</div>
+    <div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">Si alguno quedó con la fecha o el tipo equivocado, pedí que lo corrijan — gerencia/master lo revisa antes de aplicarlo. Los 20 más recientes de tu departamento.</div>
+    ${otorgados.map(s => {
       const emp = empleadosPorKey[s.EMPLEADO_KEY];
       const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO, emoji: "" };
       const keyEsc = String(s.key).replace(/'/g, "\\'");
