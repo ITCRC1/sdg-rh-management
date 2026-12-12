@@ -21,6 +21,13 @@ const router = express.Router();
 const EMPLEADO_PREFIX = "cat_empleado:";
 const PUESTO_PREFIX = "cat_puesto:";
 
+// `valor` se guarda como TEXTO JSON (igual que lo lee rutas-datos.js con JSON.parse).
+// Leerlo como objeto daba 151 personas sin departamento ni puesto: ninguna se ubicaba.
+function leerValor(v) {
+  if (v && typeof v === "object") return v;
+  try { return JSON.parse(v || "{}") || {}; } catch { return {}; }
+}
+
 function llaveValida(dada) {
   const esperada = process.env.SERVICIO_API_KEY || "";
   if (!esperada || !dada) return false;
@@ -57,10 +64,10 @@ router.get("/personal-activo", async (req, res, next) => {
     );
     const puestos = {};
     rows.filter((r) => r.clave.startsWith(PUESTO_PREFIX))
-      .forEach((r) => { puestos[r.clave.slice(PUESTO_PREFIX.length)] = r.valor || {}; });
+      .forEach((r) => { puestos[r.clave.slice(PUESTO_PREFIX.length)] = leerValor(r.valor); });
     const personas = rows
       .filter((r) => r.clave.startsWith(EMPLEADO_PREFIX))
-      .map((r) => r.valor || {})
+      .map((r) => leerValor(r.valor))
       .filter((e) => !e.ARCHIVADO)
       .map((e) => {
         const p = (e.PUESTO_KEY && puestos[e.PUESTO_KEY]) || {};
