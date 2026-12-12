@@ -11758,6 +11758,100 @@ async function renderRelojPanel(){
 
   relojPintarPersonas();
   requestAnimationFrame(() => window.scrollTo(0, scrollY));
+  // No bloqueante: corre en segundo plano cada vez que se carga este rango,
+  // sin pedir ningún clic — ver relojAutoCorregirTurnosSinMarcar.
+  relojAutoCorregirTurnosSinMarcar();
+}
+
+// Corre SIN pedir ningún clic ni confirmación cada vez que se carga un rango
+// en Reloj Marcador (ver renderRelojPanel), comparando lo que el reloj tiene
+// contra lo que quedó guardado en Horas Extra. Dos casos:
+//
+// 1) Turno sin marcar (nadie lo había decidido, TIPO_DIA vacío) o ya
+//    clasificado como laboral pero TODAVÍA pendiente de aprobar: se corrige
+//    solo con las marcas/horas frescas del reloj. Es 100% seguro porque
+//    nadie tomó ninguna decisión todavía sobre ese día — no hay ni plata
+//    aprobada ni tipo de día distinto que pisar. Caso reportado: ALMENGOR
+//    ALMENGOR GREIVIN (11/12 y 12/12) se envió con una marca faltante y
+//    quedó en "turno sin marcar"; el reloj recibió la marca después pero
+//    nadie volvía a tocarlo hasta entrar a "Buscar horas no reflejadas" y
+//    aplicarlo a mano, día por día.
+// 2) Día YA DECIDIDO (ESTADO aprobada/rechazada, de cualquier tipo —
+//    laboral, vacaciones, incapacidad, etc.) con marcas distintas a las que
+//    ahora tiene el reloj: a diferencia del caso 1, acá NUNCA se le cambia
+//    la plata/el tipo solo — podría ya estar pagado. Se prende el mismo
+//    aviso "⚠️ Llegaron marcas nuevas" que ya usa guardarFilasHorasExtra al
+//    reenviar el reloj a mano (ver ALERTA_MARCAS_NUEVAS) — la diferencia es
+//    que ahora el aviso se prende solo, sin que nadie tenga que acordarse de
+//    re-enviar el reloj completo para que aparezca. La reparación en sí
+//    sigue siendo una decisión de una persona: desde Horas Extra → "⚠️
+//    Marcas nuevas" se puede reclasificar a laboral (si en realidad sí
+//    trabajó, ver reclasificarAlertaMarcasNuevasComoLaboral), corregir las
+//    horas a mano, o descartar el aviso si no aplica.
+async function relojAutoCorregirTurnosSinMarcar(){
+  const v = relojCtx && relojCtx.vista;
+  if (!v || !window.sdgApi.puedeEditar()) return;
+  let corregidos = 0, avisados = 0;
+  for (const p of v.personas){
+    if (!p.ficha) continue;
+    for (const d of p.dias){
+      if (!d.completo || !d.usadas.length) continue;
+      const key = HORAS_EXTRA_PREFIX + p.ficha.key + ":" + d.fecha;
+      let existente = null;
+      try{ const r = await window.storage.get(key, false); existente = r && r.value ? JSON.parse(r.value) : null; }catch(e){ continue; }
+      if (!existente) continue; // sin registro todavía: eso lo cubre otro flujo (detectarAusenciasDelArchivo/feriados), no este
+
+      const marcasReloj = d.pares.filter(([, sal]) => sal).map(([e, sal]) => ({
+        entrada: formatoFechaHoraCortaUTC(Math.floor(e.ts / 60000) * 60000),
+        salida: formatoFechaHoraCortaUTC(Math.floor(sal.ts / 60000) * 60000),
+      }));
+      const detalleFresco = marcasComoTexto(marcasReloj);
+      if (normalizarTextoMarcasComparable(detalleFresco) === normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS))) continue; // ya coincide — nada que hacer
+
+      const puedeAutoCorregir = !existente.TIPO_DIA || (existente.TIPO_DIA === "laboral" && existente.ESTADO === "pendiente");
+      if (puedeAutoCorregir){
+        try{
+          const jornada = await jornadaDiariaDeEmpleado(p.ficha, {});
+          const horasTrabajadas = d.minutos / 60;
+          const excedente = horasTrabajadas > jornada ? horasTrabajadas - jornada : 0;
+          const horasExtra = Math.round(aplicarToleranciaCortesia(excedente) * 100) / 100;
+          const value = {
+            ...existente,
+            EMPLEADO_KEY: p.ficha.key,
+            FECHA: d.fecha,
+            HORAS_EXTRA: horasExtra,
+            MARCAS: marcasReloj,
+            INCOMPLETO: false,
+            MARCA_SUELTA: null,
+            TIPO_DIA: "laboral",
+            ESTADO: "pendiente",
+            CORREGIDO_CON_RELOJ_POR: "Sistema (automático)",
+            CORREGIDO_CON_RELOJ_EN: new Date().toISOString(),
+          };
+          delete value.ALERTA_MARCAS_NUEVAS;
+          delete value.ALERTA_MARCAS_NUEVAS_DETALLE;
+          delete value.ALERTA_MARCAS_NUEVAS_EN;
+          delete value.ALERTA_MARCAS_NUEVAS_MARCAS;
+          await window.storage.set(key, JSON.stringify(value), false);
+          await agregarBitacora(p.ficha.key, `Horas Extra del ${fmtFechaSimple(d.fecha)} completadas automáticamente con las marcas del reloj (${horasExtra} hora(s) extra, ${marcasReloj.length} par(es) de marcas).`);
+          corregidos++;
+        }catch(e){ /* best effort — se reintenta la próxima vez que se cargue este rango */ }
+      } else if (existente.ESTADO !== "pendiente" && existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco){
+        try{
+          existente.ALERTA_MARCAS_NUEVAS = true;
+          existente.ALERTA_MARCAS_NUEVAS_DETALLE = detalleFresco;
+          existente.ALERTA_MARCAS_NUEVAS_EN = new Date().toISOString();
+          existente.ALERTA_MARCAS_NUEVAS_MARCAS = marcasReloj;
+          await window.storage.set(key, JSON.stringify(existente), false);
+          avisados++;
+        }catch(e){ /* best effort */ }
+      }
+    }
+  }
+  const partes = [];
+  if (corregidos) partes.push(`${corregidos} turno(s) se completaron solos`);
+  if (avisados) partes.push(`${avisados} día(s) ya decidido(s) tienen marcas nuevas del reloj — revisalos en "⚠️ Marcas nuevas" dentro de Horas Extra`);
+  if (partes.length) statusMsg(`🔄 ${partes.join("; ")}.`);
 }
 
 // Junta marcas del reloj + manuales del rango, les pega su anulación y su
@@ -12648,11 +12742,24 @@ async function relojEscanearDiscrepancias(){
         }
         const marcasRegistroTexto = marcasComoTexto(registro.MARCAS);
         if (d.completo && marcasRelojTexto && marcasRelojTexto !== marcasRegistroTexto){
-          // Solo se ofrece corregir con un clic cuando el día ya estaba
-          // clasificado como "laboral" — si es de otro tipo (vacaciones, día
-          // libre, incapacidad…) reclasificarlo es una decisión de una
-          // persona, no algo que este atajo deba resolver solo.
-          hallazgos.push({ p, d, registro, puedeAplicar: registro.TIPO_DIA === "laboral", motivo: `Horas Extra tiene guardado "${etiquetaTipoDia(registro.TIPO_DIA) || registro.TIPO_DIA || "?"}" (${registro.ESTADO}) con otras marcas.`, marcasReloj: marcasRelojTexto, marcasRegistro: marcasRegistroTexto || "(sin marcas)" });
+          // Se ofrece corregir con un clic cuando el día ya estaba
+          // clasificado como "laboral", O cuando todavía no tiene ningún tipo
+          // asignado (TIPO_DIA vacío — "⚠️ Turno sin marcar" sin decidir
+          // todavía, ver registrarAusenciasDelArchivo/guardarFilasHorasExtra):
+          // ese es justo el caso real reportado — el reloj recibió la marca
+          // que faltaba DESPUÉS de que el envío original dejara el día como
+          // incompleto, y antes esta pantalla detectaba la diferencia pero no
+          // dejaba aplicarla con un clic, obligando a corregirlo a mano cada
+          // vez. aplicarHorasDelRelojHallazgo ya sabe tratar ese caso bien
+          // (no es una reclasificación, es solo completar un día que nadie
+          // había decidido todavía) — si es de OTRO tipo ya decidido
+          // (vacaciones, día libre, incapacidad…), ahí sí sigue sin ofrecerse,
+          // porque reclasificarlo es una decisión de una persona.
+          const puedeAplicar = registro.TIPO_DIA === "laboral" || !registro.TIPO_DIA;
+          const motivo = !registro.TIPO_DIA
+            ? `Horas Extra todavía tiene este día como "⚠️ Turno sin marcar" (le faltaba una marca) — el reloj ya tiene el día completo.`
+            : `Horas Extra tiene guardado "${etiquetaTipoDia(registro.TIPO_DIA) || registro.TIPO_DIA || "?"}" (${registro.ESTADO}) con otras marcas.`;
+          hallazgos.push({ p, d, registro, puedeAplicar, motivo, marcasReloj: marcasRelojTexto, marcasRegistro: marcasRegistroTexto || "(sin marcas)" });
         } else if (!d.completo && registro.ESTADO !== "pendiente" && !registro.INCOMPLETO){
           // Acá el reloj tiene MENOS marcas que lo ya decidido — aplicar
           // "las horas del reloj" le quitaría horas en vez de agregarlas, así
