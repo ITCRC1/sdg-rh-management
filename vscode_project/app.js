@@ -19817,21 +19817,22 @@ function normalizarTextoComboHorario(texto){
   return String(texto || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-const PLANTILLA_HORARIOS_SIN_ASIGNAR = "(sin asignar)";
-
 // Plantilla descargable para que jefatura complete el horario de su equipo
 // fuera del sistema (ej. en una reunión) y lo suba de vuelta — a diferencia
 // de exportarHorarioSemana (de solo lectura, pensada para imprimir/
-// compartir), esta sí se vuelve a leer. Un solo archivo con DOS hojas (no
-// dos archivos separados) para que jefatura no tenga que elegir cuál
-// descargar: "Por empleado" (una fila por persona, con desplegable de
-// lugar/turno validado por Excel) y "Por lugar de trabajo" (una fila por
-// lugar+turno, con color automático y columnas protegidas, se escribe el
-// nombre de quién trabaja ahí cada día) — se llena la que le resulte más
-// fácil, no hace falta tocar las dos (ver importarPlantillaHorarios para el
-// lado que las lee, con aviso si las dos quedan en conflicto). Es una
-// plantilla POR DEPARTAMENTO a propósito (deptoActivo obligatorio).
-async function exportarPlantillaHorariosCombinada(){
+// compartir), esta sí se vuelve a leer. Formato "base de datos": UNA sola
+// hoja, una fila por (empleado, fecha) — no una grilla por lugar ni por
+// empleado con columnas de día, que resultaba confusa de leer. "Lugar de
+// trabajo" y "Turno" son dos columnas separadas, cada una con su propio
+// desplegable (listas independientes, no un combo de texto armado). Las
+// columnas "Empleado" y "Fecha" quedan protegidas (fijas) — solo se editan
+// "Lugar de trabajo" y "Turno". Dejar las dos vacías en una fila quita el
+// turno asignado ese día (cada fila ya es un día puntual, no hay ambigüedad
+// entre "no tocar" y "vaciar"). Cada fila trae el color del turno asignado
+// (al momento de descargar) para que sea fácil de leer. Es una plantilla
+// POR DEPARTAMENTO a propósito (deptoActivo obligatorio) — ver
+// importarPlantillaHorarios para el lado que la lee.
+async function exportarPlantillaHorarios(){
   const { empleadosVisibles, horariosVisibles, lugaresVisibles, deptoActivo, semanaDesdeISO } = horariosCacheParaModal;
   if (typeof ExcelJS === "undefined"){ statusMsg("No se pudo cargar el generador de Excel.", false); return; }
   if (!deptoActivo){ statusMsg("Elegí un departamento específico arriba antes de descargar la plantilla (es una plantilla por departamento).", false); return; }
@@ -19856,154 +19857,107 @@ async function exportarPlantillaHorariosCombinada(){
     const NEGRO="FF000000", BLANCO="FFFFFFFF", GRIS_HEADER="FFD9D9D9";
     const bordeFino = { style:"thin", color:{argb:"FF000000"} };
     const bordeCelda = { top:bordeFino, left:bordeFino, bottom:bordeFino, right:bordeFino };
-    const COLUMNAS_DIA = dias.map(f => { const dObj = new Date(f + "T00:00:00"); return `${DIA_SEMANA_CORTO_HORARIOS[dObj.getDay()]} ${f}`; });
+    const COLUMNAS = ["Empleado", "Fecha", "Lugar de trabajo", "Turno"];
 
     const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("HORARIOS");
+    ws.columns = [{ width: 28 }, { width: 14 }, { width: 22 }, { width: 40 }];
 
-    // ---------- Hoja "Por empleado" ----------
-    const combos = [PLANTILLA_HORARIOS_SIN_ASIGNAR];
-    lugaresVisibles.forEach(l => { horariosVisibles.forEach(h => { combos.push(`${l.NOMBRE} — ${textoHorarioTurno12(h)}`); }); });
-    const COLUMNAS_EMP = ["Empleado", ...COLUMNAS_DIA];
+    ws.mergeCells(1, 1, 1, COLUMNAS.length);
+    const t = ws.getCell(1, 1); t.value = nombrePropiedad; t.fill = { type:"pattern", pattern:"solid", fgColor:{argb:NEGRO} }; t.font = { color:{argb:BLANCO}, bold:true, size:13 }; t.alignment = { horizontal:"center" };
+    ws.mergeCells(2, 1, 2, COLUMNAS.length);
+    const st = ws.getCell(2, 1); st.value = `Plantilla de horarios — ${deptoActivo} — semana del ${fmtFechaSimple(semanaDesdeISO)}`; st.font = { italic:true, size:10 }; st.alignment = { horizontal:"center" };
+    ws.mergeCells(3, 1, 3, COLUMNAS.length);
+    const inst = ws.getCell(3, 1);
+    inst.value = `Una fila por empleado y día. Elegí "Lugar de trabajo" y "Turno" de la lista desplegable de cada columna (las dos juntas). Dejá las dos celdas vacías si ese día no tiene a nadie asignado ahí — eso lo deja sin turno. Las columnas "Empleado" y "Fecha" están protegidas (fijas); solo se editan "Lugar de trabajo" y "Turno".`;
+    inst.font = { size: 9, color: { argb: "FF555555" } };
+    inst.alignment = { horizontal:"left", wrapText:true, vertical:"middle" };
+    ws.getRow(3).height = 40;
 
-    const wsEmpleado = wb.addWorksheet("Por empleado");
-    wsEmpleado.columns = [{ width: 26 }, ...dias.map(() => ({ width: 30 }))];
-    wsEmpleado.mergeCells(1, 1, 1, COLUMNAS_EMP.length);
-    const t1 = wsEmpleado.getCell(1, 1); t1.value = nombrePropiedad; t1.fill = { type:"pattern", pattern:"solid", fgColor:{argb:NEGRO} }; t1.font = { color:{argb:BLANCO}, bold:true, size:13 }; t1.alignment = { horizontal:"center" };
-    wsEmpleado.mergeCells(2, 1, 2, COLUMNAS_EMP.length);
-    const st1 = wsEmpleado.getCell(2, 1); st1.value = `Plantilla de horarios para completar — ${deptoActivo} — semana del ${fmtFechaSimple(semanaDesdeISO)}`; st1.font = { italic:true, size:10 }; st1.alignment = { horizontal:"center" };
-    wsEmpleado.mergeCells(3, 1, 3, COLUMNAS_EMP.length);
-    const inst1 = wsEmpleado.getCell(3, 1);
-    inst1.value = `Esta hoja es UNA de las dos formas de completar el horario — llená esta o la hoja "Por lugar de trabajo", no las dos. Si solo vas a usar esta, lo más seguro es BORRAR la otra hoja antes de subir el archivo (click derecho en su pestaña → Eliminar) para que sus datos (que no tocaste) no se vuelvan a aplicar encima de lo que cambiaste acá; si subís las dos con datos distintos para la misma persona/día, el sistema avisa el conflicto. Por cada día, elegí de la lista desplegable el lugar y turno (ej. "${combos[1] || ""}"). Dejá la celda vacía si no querés cambiar ese día. Para borrar un turno ya asignado, elegí "${PLANTILLA_HORARIOS_SIN_ASIGNAR}". No cambies los nombres de la columna "Empleado".`;
-    inst1.font = { size: 9, color: { argb: "FF555555" } };
-    inst1.alignment = { horizontal:"left", wrapText:true, vertical:"middle" };
-    wsEmpleado.getRow(3).height = 55;
+    const filaHeader = 4;
+    const hdr = ws.getRow(filaHeader);
+    COLUMNAS.forEach((c, i) => { const cell = hdr.getCell(i + 1); cell.value = c; cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:GRIS_HEADER} }; cell.font = { bold:true }; cell.alignment = { horizontal:"center" }; cell.border = bordeCelda; });
 
-    const filaHeaderEmp = 4;
-    const hdrEmp = wsEmpleado.getRow(filaHeaderEmp);
-    COLUMNAS_EMP.forEach((c, i) => { const cell = hdrEmp.getCell(i + 1); cell.value = c; cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:GRIS_HEADER} }; cell.font = { bold:true }; cell.alignment = { horizontal:"center" }; cell.border = bordeCelda; });
-
-    // Hoja oculta con las combinaciones válidas — la validación de datos de
-    // Excel necesita un rango de celdas como fuente de la lista.
+    // Hoja oculta con las listas válidas de este departamento — una columna
+    // para lugares, otra para turnos, cada una fuente de su propio
+    // desplegable (dos validaciones de datos independientes, no un combo).
     const wsOp = wb.addWorksheet("Opciones");
     wsOp.state = "veryHidden";
-    combos.forEach((c, i) => { wsOp.getCell(i + 1, 1).value = c; });
-    const rangoOpciones = `Opciones!$A$1:$A$${combos.length}`;
+    const nombresLugares = lugaresVisibles.map(l => l.NOMBRE);
+    const etiquetasTurnos = horariosVisibles.map(h => `${h.NOMBRE} — ${textoHorarioTurno12(h)}`);
+    nombresLugares.forEach((n, i) => { wsOp.getCell(i + 1, 1).value = n; });
+    etiquetasTurnos.forEach((n, i) => { wsOp.getCell(i + 1, 2).value = n; });
+    const rangoLugares = `Opciones!$A$1:$A$${nombresLugares.length}`;
+    const rangoTurnos = `Opciones!$B$1:$B$${etiquetasTurnos.length}`;
 
-    let filaEmp = filaHeaderEmp + 1;
+    let fila = filaHeader + 1;
     empleadosOrdenados.forEach(emp => {
-      const row = wsEmpleado.getRow(filaEmp);
-      const celdaNombre = row.getCell(1);
-      celdaNombre.value = nombreCompletoEmpleado(emp) || emp.key;
-      celdaNombre.border = bordeCelda;
-      dias.forEach((fechaISO, i) => {
+      const filaInicioEmp = fila;
+      dias.forEach((fechaISO, idx) => {
+        const dObj = new Date(fechaISO + "T00:00:00");
         const a = asignadosPorClave[`${HORARIO_ASIGNADO_PREFIX}${emp.key}:${fechaISO}`];
         const lugar = a ? lugaresPorKey[a.LUGAR_KEY] : null;
         const turno = a ? horariosPorKey[a.HORARIO_KEY] : null;
-        const cell = row.getCell(i + 2);
-        cell.value = (lugar && turno) ? `${lugar.NOMBRE} — ${textoHorarioTurno12(turno)}` : "";
-        cell.border = bordeCelda;
-        cell.alignment = { horizontal:"center", wrapText:true };
-        cell.dataValidation = {
-          type: "list",
-          allowBlank: true,
-          formulae: [rangoOpciones],
-          showErrorMessage: true,
-          errorTitle: "Opción no válida",
-          error: "Elegí una opción de la lista desplegable de esa celda.",
-        };
+        const colorArgb = turno ? (hslStringAHexArgb(turno.COLOR) || hslStringAHexArgb(COLOR_TURNO_SIN_DEFINIR) || "FFE3E0D6") : null;
+        const fillFila = colorArgb ? { type:"pattern", pattern:"solid", fgColor:{argb:colorArgb} } : null;
+
+        const row = ws.getRow(fila);
+        if (idx === 0){
+          const c1 = row.getCell(1);
+          c1.value = nombreCompletoEmpleado(emp) || emp.key;
+          c1.border = bordeCelda;
+          c1.alignment = { vertical:"middle", horizontal:"left", wrapText:true };
+        }
+        const c2 = row.getCell(2);
+        c2.value = `${DIA_SEMANA_CORTO_HORARIOS[dObj.getDay()]} ${fechaISO}`;
+        c2.border = bordeCelda;
+        c2.alignment = { horizontal:"center" };
+        if (fillFila) c2.fill = fillFila;
+
+        const c3 = row.getCell(3);
+        c3.value = lugar ? lugar.NOMBRE : "";
+        c3.border = bordeCelda;
+        c3.protection = { locked: false };
+        c3.dataValidation = { type:"list", allowBlank:true, formulae:[rangoLugares], showErrorMessage:true, errorTitle:"Opción no válida", error:"Elegí un lugar de la lista desplegable." };
+        if (fillFila) c3.fill = fillFila;
+
+        const c4 = row.getCell(4);
+        c4.value = turno ? `${turno.NOMBRE} — ${textoHorarioTurno12(turno)}` : "";
+        c4.border = bordeCelda;
+        c4.protection = { locked: false };
+        c4.dataValidation = { type:"list", allowBlank:true, formulae:[rangoTurnos], showErrorMessage:true, errorTitle:"Opción no válida", error:"Elegí un turno de la lista desplegable." };
+        if (fillFila) c4.fill = fillFila;
+
+        fila++;
       });
-      filaEmp++;
+      // Fusiona la columna "Empleado" en el bloque de 7 días de esta
+      // persona, para no repetir el nombre 7 veces seguidas.
+      if (fila - 1 > filaInicioEmp) ws.mergeCells(filaInicioEmp, 1, fila - 1, 1);
     });
 
-    // ---------- Hoja "Por lugar de trabajo" ----------
-    const nombresPorCelda = {};
-    empleadosOrdenados.forEach(emp => {
-      dias.forEach(fechaISO => {
-        const a = asignadosPorClave[`${HORARIO_ASIGNADO_PREFIX}${emp.key}:${fechaISO}`];
-        if (!a) return;
-        const k = `${a.LUGAR_KEY}|${a.HORARIO_KEY}|${fechaISO}`;
-        (nombresPorCelda[k] = nombresPorCelda[k] || []).push(nombreCompletoEmpleado(emp) || emp.key);
-      });
-    });
-    const COLUMNAS_LUGAR = ["Lugar de trabajo", "Turno", "Clave (no editar)", ...COLUMNAS_DIA];
-
-    const wsLugar = wb.addWorksheet("Por lugar de trabajo");
-    wsLugar.columns = [{ width: 20 }, { width: 28 }, { width: 16 }, ...dias.map(() => ({ width: 32 }))];
-    wsLugar.mergeCells(1, 1, 1, COLUMNAS_LUGAR.length);
-    const t2 = wsLugar.getCell(1, 1); t2.value = nombrePropiedad; t2.fill = { type:"pattern", pattern:"solid", fgColor:{argb:NEGRO} }; t2.font = { color:{argb:BLANCO}, bold:true, size:13 }; t2.alignment = { horizontal:"center" };
-    wsLugar.mergeCells(2, 1, 2, COLUMNAS_LUGAR.length);
-    const st2 = wsLugar.getCell(2, 1); st2.value = `Plantilla de horarios por lugar de trabajo — ${deptoActivo} — semana del ${fmtFechaSimple(semanaDesdeISO)}`; st2.font = { italic:true, size:10 }; st2.alignment = { horizontal:"center" };
-    wsLugar.mergeCells(3, 1, 3, COLUMNAS_LUGAR.length);
-    const inst2 = wsLugar.getCell(3, 1);
-    inst2.value = `Esta hoja es la otra forma de completar el horario — llená esta o la hoja "Por empleado", no las dos. Si solo vas a usar esta, lo más seguro es BORRAR la otra hoja antes de subir el archivo (click derecho en su pestaña → Eliminar) para que sus datos (que no tocaste) no se vuelvan a aplicar encima de lo que cambiaste acá; si subís las dos con datos distintos para la misma persona/día, el sistema avisa el conflicto. En cada día, escribí el nombre de quién trabaja en ese lugar y turno (copialo tal cual de la hoja "Empleados" para evitar errores de tipeo). Si hay más de una persona, separalas con ";". Dejá la celda vacía si no hay nadie ahí ese día — esta hoja solo ASIGNA, no quita un turno ya asignado que acá no se repitió. Cada fila trae el color del turno para que sea fácil de leer. Las columnas "Lugar de trabajo", "Turno" y "Clave (no editar)" están protegidas (fijas) — solo se pueden escribir las celdas de los días.`;
-    inst2.font = { size: 9, color: { argb: "FF555555" } };
-    inst2.alignment = { horizontal:"left", wrapText:true, vertical:"middle" };
-    wsLugar.getRow(3).height = 85;
-
-    const filaHeaderLugar = 4;
-    const hdrLugar = wsLugar.getRow(filaHeaderLugar);
-    COLUMNAS_LUGAR.forEach((c, i) => { const cell = hdrLugar.getCell(i + 1); cell.value = c; cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:GRIS_HEADER} }; cell.font = { bold:true }; cell.alignment = { horizontal:"center" }; cell.border = bordeCelda; });
-
-    let filaLugar = filaHeaderLugar + 1;
-    lugaresVisibles.forEach(l => {
-      horariosVisibles.forEach(h => {
-        const colorFila = hslStringAHexArgb(h.COLOR) || hslStringAHexArgb(COLOR_TURNO_SIN_DEFINIR) || "FFE3E0D6";
-        const fillFila = { type:"pattern", pattern:"solid", fgColor:{argb:colorFila} };
-        const row = wsLugar.getRow(filaLugar);
-        const c1 = row.getCell(1); c1.value = l.NOMBRE; c1.border = bordeCelda; c1.font = { bold:true }; c1.fill = fillFila;
-        const c2 = row.getCell(2); c2.value = `${h.NOMBRE} — ${textoHorarioTurno12(h)}`; c2.border = bordeCelda; c2.fill = fillFila;
-        const c3 = row.getCell(3); c3.value = `${l.key}|${h.key}`; c3.border = bordeCelda; c3.font = { size:8, color:{argb:"FF999999"} }; c3.fill = fillFila;
-        dias.forEach((fechaISO, i) => {
-          const nombres = nombresPorCelda[`${l.key}|${h.key}|${fechaISO}`] || [];
-          const cell = row.getCell(i + 4);
-          cell.value = nombres.join("; ");
-          cell.border = bordeCelda;
-          cell.alignment = { horizontal:"left", wrapText:true, vertical:"top" };
-          cell.fill = fillFila;
-          cell.protection = { locked: false };
-        });
-        filaLugar++;
-      });
-    });
-
-    // ---------- Hoja "Empleados" (referencia para copiar/pegar nombres en
-    // "Por lugar de trabajo" — no se puede ofrecer un desplegable de Excel
-    // ahí porque una sola celda admite varios nombres) ----------
-    const wsEmp = wb.addWorksheet("Empleados");
-    wsEmp.getCell(1, 1).value = `Empleados activos de ${deptoActivo}`;
-    wsEmp.getCell(1, 1).font = { bold: true };
-    empleadosOrdenados.slice().sort((a, b) => (nombreCompletoEmpleado(a)||"").localeCompare(nombreCompletoEmpleado(b)||"", "es"))
-      .forEach((e, i) => { wsEmp.getCell(i + 2, 1).value = nombreCompletoEmpleado(e) || e.key; });
-    wsEmp.getColumn(1).width = 34;
-
-    // Protección de hoja (solo "Por lugar de trabajo" la necesita): las
-    // celdas de Lugar/Turno/Clave y los encabezados quedan bloqueados (valor
-    // por defecto de ExcelJS); solo las celdas de los días quedan
-    // desbloqueadas arriba. Es una traba de conveniencia para que nadie
-    // borre sin querer las filas/colores — no es una medida de seguridad
-    // real (sin contraseña, cualquiera puede desproteger la hoja desde
-    // Excel).
-    await wsLugar.protect("", { selectLockedCells: true, selectUnlockedCells: true });
-    await wsEmp.protect("", { selectLockedCells: true, selectUnlockedCells: true });
+    // Protección de hoja: "Empleado" y "Fecha" quedan bloqueadas (valor por
+    // defecto de ExcelJS); "Lugar de trabajo" y "Turno" quedan desbloqueadas
+    // arriba. Es una traba de conveniencia para que nadie borre sin querer
+    // el nombre o la fecha de una fila — no es una medida de seguridad real
+    // (sin contraseña, cualquiera puede desproteger la hoja desde Excel).
+    await ws.protect("", { selectLockedCells: true, selectUnlockedCells: true });
 
     const buffer = await wb.xlsx.writeBuffer();
     const blob = new Blob([buffer], { type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     descargarBlobComoArchivo(blob, `plantilla_horarios_${deptoActivo.replace(/[^a-zA-Z0-9]+/g,"_")}_${semanaDesdeISO}.xlsx`);
-    statusMsg("Plantilla descargada (hojas \"Por empleado\" y \"Por lugar de trabajo\").");
+    statusMsg("Plantilla descargada.");
   }catch(e){ statusMsg("No se pudo generar la plantilla: " + (e.message || ""), false); }
 }
 
-// Lee la plantilla ya completada. El formato actual (exportarPlantillaHorariosCombinada)
-// es UN archivo con dos hojas de nombre fijo — "Por empleado" y "Por lugar
-// de trabajo" — se procesa la(s) que estén presentes (si jefatura borró la
-// que no usó, como se le sugiere, queda una sola) y si las dos traen datos
-// para la misma persona/día que no coinciden, se avisa el conflicto en vez
-// de aplicar la segunda en silencio (ver procesarFilasPlantillaPorLugar). Se
-// mantiene además el soporte de archivos viejos de una sola hoja "HORARIOS"
-// (de cuando "por empleado" y "por lugar" eran dos descargas separadas),
-// detectando el formato por sus encabezados ("Clave (no editar)" = por
-// lugar). El encabezado de cada columna de día trae la fecha ISO embebida
-// ("Lun 2026-11-23"), así no importa en qué semana real se suba.
+// Lee la plantilla ya completada (hoja "HORARIOS", ver exportarPlantillaHorarios):
+// una fila por (empleado, fecha). Cada empleado se reconoce por nombre
+// exacto, y si no por coincidencia difusa (mismo criterio que el emparejado
+// de colillas) — una fila que no matchea a nadie se reporta, no se descarta
+// en silencio. La columna "Empleado" viene fusionada en bloques de 7 filas
+// en el archivo descargado, así que SheetJS la lee vacía salvo en la
+// primera fila de cada bloque — por eso se "arrastra" el último nombre
+// visto hacia abajo antes de intentar reconocer a quién corresponde cada
+// fila.
 async function importarPlantillaHorarios(inputEl){
   const file = inputEl.files && inputEl.files[0];
   if (!file) return;
@@ -20015,52 +19969,6 @@ async function importarPlantillaHorarios(inputEl){
   try{
     const buf = await file.arrayBuffer();
     const wb = XLSX.read(buf, { type: "array" });
-
-    const leerHoja = (nombreHoja) => {
-      const hoja = wb.Sheets[nombreHoja];
-      if (!hoja) return null;
-      const comoArreglo = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "" });
-      const filaEncabezado = encontrarFilaEncabezado(comoArreglo);
-      const filas = XLSX.utils.sheet_to_json(hoja, { defval: "", range: filaEncabezado });
-      if (!filas.length) return null;
-      const encabezados = Object.keys(filas[0]);
-      const columnasDias = encabezados.filter(h => /\d{4}-\d{2}-\d{2}/.test(h));
-      if (!columnasDias.length) return null;
-      return { filas, columnasDias };
-    };
-
-    const [empleados, puestos, horarios, lugares] = await Promise.all([
-      cargarEmpleadosDB(), cargarPuestosDB(), listarHorarios(), listarLugaresTrabajo(),
-    ]);
-    const activos = empleados.filter(e => !e.ARCHIVADO);
-
-    const hojaEmp = leerHoja("Por empleado");
-    const hojaLugar = leerHoja("Por lugar de trabajo");
-
-    if (hojaEmp || hojaLugar){
-      const mensajes = [];
-      const avisos = {};
-      let aplicadoPrevio = null;
-      if (hojaEmp){
-        const r = await procesarFilasPlantillaPorEmpleado(hojaEmp.filas, hojaEmp.columnasDias, activos, puestos, horarios, lugares);
-        mensajes.push(`Hoja "Por empleado": ${r.mensaje}`);
-        if (r.avisoConsola) avisos.porEmpleado = r.avisoConsola;
-        aplicadoPrevio = r.aplicado;
-      }
-      if (hojaLugar){
-        const r = await procesarFilasPlantillaPorLugar(hojaLugar.filas, hojaLugar.columnasDias, activos, lugares, horarios, aplicadoPrevio);
-        mensajes.push(`Hoja "Por lugar de trabajo": ${r.mensaje}`);
-        if (r.avisoConsola) avisos.porLugar = r.avisoConsola;
-      }
-      statusMsg(mensajes.join(" "), true);
-      if (Object.keys(avisos).length) console.warn("Importar plantilla de horarios — detalle:", avisos);
-      inputEl.value = "";
-      renderHorariosPanel();
-      return;
-    }
-
-    // Legado: archivo de una sola hoja "HORARIOS" (plantillas descargadas
-    // antes de la combinada), detectando el formato por sus encabezados.
     const nombreHoja = wb.SheetNames.indexOf("HORARIOS") >= 0 ? "HORARIOS" : wb.SheetNames[0];
     const hoja = wb.Sheets[nombreHoja];
     const comoArreglo = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: "" });
@@ -20069,18 +19977,18 @@ async function importarPlantillaHorarios(inputEl){
     if (!filas.length){ statusMsg("No se reconoció ninguna fila en ese archivo.", false); inputEl.value = ""; return; }
 
     const encabezados = Object.keys(filas[0]);
-    const columnasDias = encabezados.filter(h => /\d{4}-\d{2}-\d{2}/.test(h));
-    if (!columnasDias.length){
-      statusMsg("No se reconocieron columnas de días en ese archivo — asegurate de subir la plantilla descargada desde acá, sin cambiar los encabezados.", false);
+    if (!encabezados.includes("Empleado") || !encabezados.includes("Fecha") || !encabezados.includes("Lugar de trabajo") || !encabezados.includes("Turno")){
+      statusMsg("No se reconocieron las columnas de esta plantilla — asegurate de subir la plantilla descargada desde acá, sin cambiar los encabezados.", false);
       inputEl.value = "";
       return;
     }
 
-    const esPorLugar = encabezados.some(h => h.startsWith("Clave"));
-    const resultado = esPorLugar
-      ? await procesarFilasPlantillaPorLugar(filas, columnasDias, activos, lugares, horarios)
-      : await procesarFilasPlantillaPorEmpleado(filas, columnasDias, activos, puestos, horarios, lugares);
+    const [empleados, puestos, horarios, lugares] = await Promise.all([
+      cargarEmpleadosDB(), cargarPuestosDB(), listarHorarios(), listarLugaresTrabajo(),
+    ]);
+    const activos = empleados.filter(e => !e.ARCHIVADO);
 
+    const resultado = await procesarFilasPlantillaHorarios(filas, activos, puestos, horarios, lugares);
     statusMsg(resultado.mensaje, true);
     if (resultado.avisoConsola) console.warn("Importar plantilla de horarios — detalle:", resultado.avisoConsola);
     inputEl.value = "";
@@ -20091,149 +19999,70 @@ async function importarPlantillaHorarios(inputEl){
   }
 }
 
-// Formato "por empleado" (hoja "Por empleado", ver exportarPlantillaHorariosCombinada). Cada empleado se
-// reconoce por "№ Empleado" si esa columna está presente (plantillas viejas
-// la traían; se mantiene el soporte por si alguien sube una ya descargada
-// antes), si no por nombre exacto, y si no por coincidencia difusa (mismo
-// criterio que el emparejado de colillas) — una fila que no matchea a nadie
-// se reporta, no se descarta en silencio. Una celda vacía significa "no
-// tocar ese día" — para borrar un turno ya asignado hay que elegir
-// "(sin asignar)" a propósito.
-async function procesarFilasPlantillaPorEmpleado(filas, columnasDias, activos, puestos, horarios, lugares){
+async function procesarFilasPlantillaHorarios(filas, activos, puestos, horarios, lugares){
   const puestosPorKey = {}; puestos.forEach(p => { puestosPorKey[p.key] = p; });
-  const porNumero = {};
-  activos.forEach(e => { if (e.NUMERO_EMPLEADO) porNumero[String(e.NUMERO_EMPLEADO).trim().replace(/^0+/,"")] = e; });
   const porNombre = {};
   activos.forEach(e => { porNombre[normalizarNombre(nombreCompletoEmpleado(e))] = e; });
 
-  let diasActualizados = 0, celdasSinReconocer = 0;
+  let diasActualizados = 0, filasIncompletas = 0, celdasSinReconocer = 0;
   const empleadosNoReconocidos = [];
-  const detalleCeldasSinReconocer = [];
-  // empKey|fechaISO -> texto del combo aplicado acá — se devuelve para que,
-  // si el mismo archivo combinado también trae la hoja "Por lugar de
-  // trabajo", esa segunda pasada pueda detectar si queda en conflicto con
-  // lo que ya se aplicó desde esta hoja (ver importarPlantillaHorarios).
-  const aplicado = new Map();
+  const detalle = [];
+  let ultimoNombreVisto = "";
+
   for (const fila of filas){
-    const numero = String(fila["№ Empleado"] || "").trim().replace(/^0+/,"");
-    const nombreFila = String(fila["Empleado"] || "").trim();
-    if (!nombreFila && !numero) continue; // fila en blanco al final del rango
-    let emp = numero ? porNumero[numero] : null;
-    if (!emp) emp = porNombre[normalizarNombre(nombreFila)];
+    const fechaTexto = String(fila["Fecha"] || "").trim();
+    const m = fechaTexto.match(/(\d{4}-\d{2}-\d{2})/);
+    let nombreFila = String(fila["Empleado"] || "").trim();
+    if (!nombreFila && !m) continue; // fila completamente en blanco (fin del rango)
+    if (!nombreFila) nombreFila = ultimoNombreVisto; // celda "Empleado" fusionada
+    else ultimoNombreVisto = nombreFila;
+    if (!m) continue; // sin fecha reconocible, no se puede ubicar el día
+
+    const fechaISO = m[1];
+    let emp = porNombre[normalizarNombre(nombreFila)];
     if (!emp) emp = buscarCoincidenciaDifusa(nombreFila, activos);
     if (!emp){
-      empleadosNoReconocidos.push(nombreFila || ("№ " + numero));
+      empleadosNoReconocidos.push(nombreFila || "(sin nombre)");
       continue;
     }
+
     const deptoEmp = departamentoDeEmpleadoGenerico(emp, puestosPorKey) || "";
     const lugaresDelDepto = lugares.filter(l => l.DEPARTAMENTO_MINISTERIO === deptoEmp);
     const horariosDelDepto = horarios.filter(h => h.DEPARTAMENTO_MINISTERIO === deptoEmp);
-    const comboAClaves = {};
-    lugaresDelDepto.forEach(l => horariosDelDepto.forEach(h => {
-      comboAClaves[normalizarTextoComboHorario(`${l.NOMBRE} — ${textoHorarioTurno12(h)}`)] = { LUGAR_KEY: l.key, HORARIO_KEY: h.key };
-    }));
-    comboAClaves[normalizarTextoComboHorario(PLANTILLA_HORARIOS_SIN_ASIGNAR)] = { LUGAR_KEY: "", HORARIO_KEY: "" };
 
-    for (const col of columnasDias){
-      const valorCelda = String(fila[col] || "").trim();
-      if (!valorCelda) continue; // vacío = no tocar ese día
-      const m = col.match(/(\d{4}-\d{2}-\d{2})/);
-      if (!m) continue;
-      const fechaISO = m[1];
-      const combo = comboAClaves[normalizarTextoComboHorario(valorCelda)];
-      if (!combo){
-        celdasSinReconocer++;
-        detalleCeldasSinReconocer.push(`${nombreCompletoEmpleado(emp) || emp.key} — ${fechaISO}: "${valorCelda}"`);
-        continue;
-      }
-      aplicado.set(emp.key + "|" + fechaISO, valorCelda);
-      await fijarHorarioAsignado(emp.key, fechaISO, combo.LUGAR_KEY, combo.HORARIO_KEY);
+    const lugarTexto = String(fila["Lugar de trabajo"] || "").trim();
+    const turnoTexto = String(fila["Turno"] || "").trim();
+
+    if (!lugarTexto && !turnoTexto){
+      await fijarHorarioAsignado(emp.key, fechaISO, "", "");
       diasActualizados++;
+      continue;
     }
+    if (!lugarTexto || !turnoTexto){
+      filasIncompletas++;
+      detalle.push(`${nombreCompletoEmpleado(emp) || emp.key} — ${fechaISO}: falta completar ${!lugarTexto ? '"Lugar de trabajo"' : '"Turno"'}.`);
+      continue;
+    }
+
+    const lugar = lugaresDelDepto.find(l => normalizarTextoComboHorario(l.NOMBRE) === normalizarTextoComboHorario(lugarTexto));
+    const turno = horariosDelDepto.find(h => normalizarTextoComboHorario(`${h.NOMBRE} — ${textoHorarioTurno12(h)}`) === normalizarTextoComboHorario(turnoTexto));
+    if (!lugar || !turno){
+      celdasSinReconocer++;
+      detalle.push(`${nombreCompletoEmpleado(emp) || emp.key} — ${fechaISO}: "${lugarTexto}" / "${turnoTexto}" no calzó con ninguna opción válida.`);
+      continue;
+    }
+
+    await fijarHorarioAsignado(emp.key, fechaISO, lugar.key, turno.key);
+    diasActualizados++;
   }
 
   let mensaje = `${diasActualizados} día(s) actualizado(s) desde el Excel.`;
-  if (empleadosNoReconocidos.length) mensaje += ` ${empleadosNoReconocidos.length} fila(s) sin reconocer a quién corresponde (revisá la columna "№ Empleado"/"Empleado").`;
-  if (celdasSinReconocer) mensaje += ` ${celdasSinReconocer} celda(s) con texto que no calzó con ninguna opción válida (se dejaron como estaban).`;
+  if (empleadosNoReconocidos.length) mensaje += ` ${empleadosNoReconocidos.length} fila(s) sin reconocer a quién corresponde (revisá la columna "Empleado").`;
+  if (filasIncompletas) mensaje += ` ${filasIncompletas} fila(s) con solo una de las dos columnas llena (se dejaron como estaban) — completá "Lugar de trabajo" y "Turno" juntos, o dejá las dos vacías.`;
+  if (celdasSinReconocer) mensaje += ` ${celdasSinReconocer} fila(s) con un lugar/turno que no calzó con ninguna opción válida (se dejaron como estaban).`;
   return {
     mensaje,
-    avisoConsola: (empleadosNoReconocidos.length || celdasSinReconocer) ? { empleadosNoReconocidos, detalleCeldasSinReconocer } : null,
-    aplicado,
-  };
-}
-
-// Formato "por lugar de trabajo" (hoja "Por lugar de trabajo", ver
-// exportarPlantillaHorariosCombinada): cada fila es un lugar+turno
-// (identificado por la columna "Clave (no editar)" = "lugarKey|horarioKey",
-// no por texto, para no depender de que el nombre del lugar/turno no haya
-// cambiado desde que se descargó), y cada celda de día trae uno o más
-// NOMBRES separados por ";" — se resuelve cada nombre contra el catálogo de
-// empleados (igual que en la de por empleado) y se le fija ese lugar/turno
-// ese día. A propósito solo ASIGNA: una celda vacía no quita nada (ver aviso
-// en exportarPlantillaHorariosCombinada) — quitar un turno sigue siendo una
-// acción explícita en la pantalla normal.
-async function procesarFilasPlantillaPorLugar(filas, columnasDias, activos, lugares, horarios, aplicadoPrevio){
-  const lugaresPorKey = {}; lugares.forEach(l => { lugaresPorKey[l.key] = l; });
-  const horariosPorKey = {}; horarios.forEach(h => { horariosPorKey[h.key] = h; });
-  const porNombre = {};
-  activos.forEach(e => { porNombre[normalizarNombre(nombreCompletoEmpleado(e))] = e; });
-
-  let diasActualizados = 0;
-  const filasSinClaveValida = [];
-  const nombresNoReconocidos = [];
-  // empKey|fechaISO -> texto del combo ya aplicado en ESTA MISMA subida, para
-  // avisar si la misma persona aparece en dos filas (lugares/turnos)
-  // distintas el mismo día — sin esto, la segunda fila procesada pisaría la
-  // primera en silencio y nadie se enteraría de cuál quedó. Si viene de un
-  // archivo combinado (ver importarPlantillaHorarios), arranca sembrado con
-  // lo ya aplicado desde la hoja "Por empleado", para detectar también un
-  // conflicto ENTRE las dos hojas, no solo dentro de esta.
-  const aplicadoHoy = new Map(aplicadoPrevio || []);
-  const conflictos = [];
-
-  for (const fila of filas){
-    const clave = String(fila["Clave (no editar)"] || "").trim();
-    const [lugarKey, horarioKey] = clave.split("|");
-    const lugar = lugarKey ? lugaresPorKey[lugarKey] : null;
-    const horario = horarioKey ? horariosPorKey[horarioKey] : null;
-    if (!lugar || !horario){
-      const nombreLugarFila = String(fila["Lugar de trabajo"] || "").trim();
-      if (nombreLugarFila) filasSinClaveValida.push(`${nombreLugarFila} — ${fila["Turno"] || "?"}`);
-      continue;
-    }
-    const comboTexto = `${lugar.NOMBRE} — ${textoHorarioTurno12(horario)}`;
-
-    for (const col of columnasDias){
-      const valorCelda = String(fila[col] || "").trim();
-      if (!valorCelda) continue; // vacío = nadie asignado ahí ese día, no se toca
-      const m = col.match(/(\d{4}-\d{2}-\d{2})/);
-      if (!m) continue;
-      const fechaISO = m[1];
-      const nombresCelda = valorCelda.split(/[;\n]/).map(s => s.trim()).filter(Boolean);
-      for (const nombreCelda of nombresCelda){
-        let emp = porNombre[normalizarNombre(nombreCelda)];
-        if (!emp) emp = buscarCoincidenciaDifusa(nombreCelda, activos);
-        if (!emp){ nombresNoReconocidos.push(`"${nombreCelda}" (${fmtFechaSimple(fechaISO)}, ${lugar.NOMBRE})`); continue; }
-        const claveHoy = emp.key + "|" + fechaISO;
-        const previo = aplicadoHoy.get(claveHoy);
-        if (previo && previo !== comboTexto){
-          conflictos.push(`${nombreCompletoEmpleado(emp) || emp.key} (${fmtFechaSimple(fechaISO)}): aparece en "${previo}" y en "${comboTexto}" — quedó esta última.`);
-        }
-        aplicadoHoy.set(claveHoy, comboTexto);
-        await fijarHorarioAsignado(emp.key, fechaISO, lugar.key, horario.key);
-        diasActualizados++;
-      }
-    }
-  }
-
-  let mensaje = `${diasActualizados} asignación(es) aplicada(s) desde el Excel (por lugar de trabajo). Recordá: esta plantilla solo asigna — no quita un turno que ya tenía alguien y que no se repitió acá.`;
-  if (filasSinClaveValida.length) mensaje += ` ${filasSinClaveValida.length} fila(s) con un lugar/turno que ya no existe (se ignoraron): ${filasSinClaveValida.slice(0, 5).join("; ")}${filasSinClaveValida.length > 5 ? "…" : ""}.`;
-  if (nombresNoReconocidos.length) mensaje += ` ${nombresNoReconocidos.length} nombre(s) sin reconocer (revisá la ortografía contra la hoja "Empleados"): ${nombresNoReconocidos.slice(0, 5).join("; ")}${nombresNoReconocidos.length > 5 ? "…" : ""}.`;
-  if (conflictos.length) mensaje += ` ⚠️ ${conflictos.length} persona(s) aparecen en más de un lugar el mismo día: ${conflictos.slice(0, 3).join(" | ")}${conflictos.length > 3 ? "…" : ""}.`;
-  return {
-    mensaje,
-    avisoConsola: (filasSinClaveValida.length || nombresNoReconocidos.length || conflictos.length) ? { filasSinClaveValida, nombresNoReconocidos, conflictos } : null,
-    aplicado: aplicadoHoy,
+    avisoConsola: (empleadosNoReconocidos.length || filasIncompletas || celdasSinReconocer) ? { empleadosNoReconocidos, detalle } : null,
   };
 }
 
@@ -20288,7 +20117,7 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
             <button title="Reporte de solo lectura, para imprimir o compartir — no se puede volver a subir." onclick="navCloseAndRun(exportarHorarioSemana);">⬇️ Exportar semana (solo lectura)</button>
             ${(!vistaPorLugar && puedeGestionar) ? (deptoActivo ? `
             <div class="nav-dd-sep">Plantilla para llenar fuera del sistema</div>
-            <button title="Un solo Excel con las dos hojas: 'Por empleado' (desplegable de lugar/turno) y 'Por lugar de trabajo' (color automático, se escribe el nombre de quién trabaja ahí) — se llena la que resulte más fácil." onclick="navCloseAndRun(exportarPlantillaHorariosCombinada);">📥 Descargar plantilla</button>
+            <button title="Una fila por empleado y día, con 'Lugar de trabajo' y 'Turno' como desplegables." onclick="navCloseAndRun(exportarPlantillaHorarios);">📥 Descargar plantilla</button>
             <button onclick="navCloseAndRun(function(){ document.getElementById('horarios-plantilla-file-input').click(); });">📤 Subir Excel completado</button>
             ` : `<div class="nav-dd-sep">Plantillas</div><div style="padding:6px 14px 10px; font-size:11px; color:var(--ink-soft); max-width:260px;">Elegí un departamento específico arriba para descargar o subir la plantilla (es por departamento).</div>`) : ""}
           </div>
