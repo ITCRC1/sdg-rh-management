@@ -24015,15 +24015,40 @@ async function marcarCorreccionSolicitudVista(key){
 // departamento de quien está logueada (ver solicitudesVisibles en
 // renderDiasLibresVacacionesPanel) — ese es el único filtro que hace falta,
 // igual que el resto de esta pantalla.
+// Buscador por nombre de empleado — mismo patrón que
+// renderListaSolicitudesOtorgadas/filtrarOtorgadosInput (ver ahí): filtra
+// ANTES de topar la lista a 20, así alguien con un día otorgado más viejo
+// que los 20 más recientes igual aparece si se lo busca por nombre.
+let filtroOtorgadosJefaturaNombre = "";
+const _renderOtorgadosJefaturaBuscadoDebounced = debounce(async function(){
+  await renderDiasLibresVacacionesPanel();
+  restaurarFocoBusqueda("otorgados-jefatura-search");
+}, 350);
+function filtrarOtorgadosJefaturaInput(val){
+  filtroOtorgadosJefaturaNombre = val.toLowerCase();
+  _renderOtorgadosJefaturaBuscadoDebounced();
+}
+
 function renderSolicitudesPropiasJefatura(solicitudes, empleadosPorKey, correccionesPorSolicitud){
-  const otorgados = solicitudes
+  let todosOtorgados = solicitudes
     .filter(s => s.ESTADO === "aprobada" && (s.TIPO === "vacaciones" || s.TIPO === "dia_libre" || s.TIPO === "dia_viaje" || s.TIPO === "permiso_sin_goce"))
-    .sort((a,b) => (b.FECHA_INICIO||"").localeCompare(a.FECHA_INICIO||""))
-    .slice(0, 20);
-  if (!otorgados.length) return "";
+    .sort((a,b) => (b.FECHA_INICIO||"").localeCompare(a.FECHA_INICIO||""));
+  if (filtroOtorgadosJefaturaNombre){
+    todosOtorgados = todosOtorgados.filter(s => {
+      const emp = empleadosPorKey[s.EMPLEADO_KEY];
+      const nombre = (emp ? nombreCompletoEmpleado(emp) : s.EMPLEADO_KEY) || "";
+      return nombre.toLowerCase().includes(filtroOtorgadosJefaturaNombre);
+    });
+  }
+  if (!todosOtorgados.length && !filtroOtorgadosJefaturaNombre) return "";
+  const otorgados = todosOtorgados.slice(0, 20);
   return `<div class="section-card" style="margin-bottom:14px;"><div class="section-body">
     <div style="font-weight:700; color:var(--navy-deep); margin-bottom:4px;">📋 Días otorgados a tu equipo</div>
-    <div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">Si alguno quedó con la fecha o el tipo equivocado, pedí que lo corrijan — gerencia/master lo revisa antes de aplicarlo. Los 20 más recientes de tu departamento.</div>
+    <div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">Si alguno quedó con la fecha o el tipo equivocado, pedí que lo corrijan — gerencia/master lo revisa antes de aplicarlo.${todosOtorgados.length > otorgados.length ? ` Mostrando ${otorgados.length} de ${todosOtorgados.length}, los más recientes — buscá por nombre para ver los demás.` : ""}</div>
+    <div class="field" style="margin-bottom:8px;">
+      <input type="text" id="otorgados-jefatura-search" placeholder="🔎 Buscar empleado…" value="${escapeHtml(filtroOtorgadosJefaturaNombre)}" oninput="filtrarOtorgadosJefaturaInput(this.value)">
+    </div>
+    ${!todosOtorgados.length ? `<div class="empty-state" style="padding:10px 0;">Ningún empleado coincide con la búsqueda.</div>` : ""}
     ${otorgados.map(s => {
       const emp = empleadosPorKey[s.EMPLEADO_KEY];
       const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO, emoji: "" };
