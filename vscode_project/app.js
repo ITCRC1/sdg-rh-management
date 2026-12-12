@@ -24102,7 +24102,10 @@ async function abrirModalCorregirSolicitud(key){
         <input type="date" id="corregir-solicitud-hasta" value="${s.FECHA_FIN}">
       </div>
       <div id="corregir-solicitud-status" style="font-size:12px; color:#B3261E; margin:6px 0;"></div>
-      <button class="btn primary" style="margin-top:6px;" onclick="guardarCorreccionSolicitud()">💾 Guardar corrección</button>`;
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+        <button class="btn primary" onclick="guardarCorreccionSolicitud()">💾 Guardar corrección</button>
+        <button class="del" onclick="eliminarSolicitudOtorgada('${key.replace(/'/g,"\\'")}').then(cerrarModalIncompletos)">🗑️ Eliminar</button>
+      </div>`;
   }catch(e){ body.innerHTML = `<div class="empty-state">No se pudo cargar: ${escapeHtml(e.message||"")}</div>`; }
 }
 
