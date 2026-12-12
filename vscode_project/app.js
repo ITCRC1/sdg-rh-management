@@ -18944,6 +18944,15 @@ let horariosVistaPor = "empleado";
 let horariosDeptoActivoActual = null; // departamento efectivo del último render (ver guardarNuevoHorario/guardarNuevoLugarTrabajo)
 let horariosCacheParaModal = { empleadosVisibles: [], horariosVisibles: [], lugaresVisibles: [], deptoActivo: null, semanaDesdeISO: null }; // ver abrirModalAsignacionMasiva
 
+// Edición de la grilla "Por empleado": por defecto se ve de solo lectura
+// (pastillas de color, igual que "Por lugar de trabajo") — pedido explícito
+// del usuario tras ver lo cargada que se veía con los desplegables siempre
+// abiertos. Quien puede gestionar ve un interruptor "Editar semana completa"
+// (abre TODOS los desplegables a la vez, como antes) o puede hacer clic en
+// una sola pastilla para editar solo ese día.
+let horariosEditarTodo = false;
+let horariosCeldasAbiertas = new Set(); // "empKey|fechaISO" abiertas una por una
+
 // `propiedadOverride` existe para que "Mi información" (construirHtmlMiInformacion)
 // pueda resolver el horario de un master/gerente cuya propia ficha vive en
 // otra propiedad distinta a la que tiene activa — el resto de llamadores
@@ -19176,8 +19185,8 @@ async function guardarHorarioAsignado(empKey, fechaISO){
   const selTurno = document.getElementById(`turno-asignado-${empKey}-${fechaISO}`);
   const lugarKey = selLugar ? selLugar.value : "";
   const horarioKey = selTurno ? selTurno.value : "";
-  if (lugarKey && !horarioKey){ statusMsg("Falta elegir el turno de ese día.", false); return; }
-  if (!lugarKey && horarioKey){ statusMsg("Falta elegir el lugar de trabajo de ese día.", false); return; }
+  if (lugarKey && !horarioKey){ statusMsg("Falta elegir el turno de ese día.", false); return false; }
+  if (!lugarKey && horarioKey){ statusMsg("Falta elegir el lugar de trabajo de ese día.", false); return false; }
   try{
     if (lugarKey && horarioKey){
       const verificar = await crearVerificadorConflictosHorario();
@@ -19186,12 +19195,13 @@ async function guardarHorarioAsignado(empKey, fechaISO){
         // Revierte el <select> al valor que tenía antes de este cambio, para
         // no dejar en pantalla una elección que en realidad no se guardó.
         renderHorariosPanel();
-        return;
+        return false;
       }
     }
     await fijarHorarioAsignado(empKey, fechaISO, lugarKey, horarioKey);
     statusMsg(lugarKey && horarioKey ? "Horario actualizado." : "Día sin asignar.");
-  }catch(e){ statusMsg("No se pudo guardar: " + e.message, false); }
+    return true;
+  }catch(e){ statusMsg("No se pudo guardar: " + e.message, false); return false; }
 }
 
 // Texto legible de un turno según su TIPO: "fijo" es un solo rango de hora;
@@ -20092,6 +20102,29 @@ function cambiarVistaHorarios(valor){
   renderHorariosPanel();
 }
 
+function alternarEditarSemanaCompleta(){
+  horariosEditarTodo = !horariosEditarTodo;
+  horariosCeldasAbiertas.clear();
+  renderHorariosPanel();
+}
+function abrirEdicionCeldaHorario(empKey, fechaISO){
+  horariosCeldasAbiertas.add(empKey + "|" + fechaISO);
+  renderHorariosPanel();
+}
+function cancelarEdicionCeldaHorario(empKey, fechaISO){
+  horariosCeldasAbiertas.delete(empKey + "|" + fechaISO);
+  renderHorariosPanel();
+}
+// Envuelve guardarHorarioAsignado (que ya lee los <select> del DOM) para
+// cerrar la celda y refrescar solo cuando de verdad se guardó algo —
+// validaciones fallidas o un conflicto rechazado dejan la celda abierta.
+async function guardarCeldaHorarioInline(empKey, fechaISO){
+  const ok = await guardarHorarioAsignado(empKey, fechaISO);
+  if (!ok) return;
+  horariosCeldasAbiertas.delete(empKey + "|" + fechaISO);
+  renderHorariosPanel();
+}
+
 // Color de respaldo para un turno creado ANTES de que existiera el campo
 // COLOR (ver PALETA_COLORES_TURNO) — gris neutro, para que la vista por
 // lugar no quede con una pastilla sin color en vez de romper.
@@ -20154,11 +20187,37 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
     </div>
     ${vistaPorLugar
       ? `<div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Quién trabaja en cada lugar, cada día — de solo lectura: para asignar o corregir, volvé a "Ver por: Empleado".</div>`
-      : `<div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Por cada día se elige primero el <b>lugar de trabajo</b> y después el <b>turno</b> — los dos son obligatorios juntos.</div>`}
+      : `<div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+          ${puedeGestionar ? `<label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:11.5px; font-weight:700; color:var(--navy-deep); white-space:nowrap;">
+            <input type="checkbox" ${horariosEditarTodo ? "checked" : ""} onchange="alternarEditarSemanaCompleta();" style="cursor:pointer;">
+            ✏️ Editar semana completa
+          </label>` : ""}
+          <div style="font-size:11px; color:var(--ink-soft);">${horariosEditarTodo
+            ? "Se muestran los desplegables de todos los días — cada cambio se guarda al instante."
+            : (puedeGestionar ? "Hacé clic en cualquier día para editarlo, o activá el interruptor para ver todos los desplegables a la vez." : "Lugar de trabajo y turno asignado cada día.")}</div>
+        </div>`}
     ${vistaPorLugar
       ? renderGrillaHorarioPorLugar(lugares, horarios, asignadosPorClave, empleadosOrdenados, dias, deptoActivo)
       : renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar, ausenciaPorClave)}
   </div></div>`;
+}
+
+// Pastilla de solo lectura de una celda día/empleado — mismo estilo de chip
+// con color por turno que ya usa renderGrillaHorarioPorLugar, para que las
+// dos vistas se vean consistentes. `onClickAttr` queda vacío para empleados
+// sin permiso de gestionar (no clickeable).
+function pastillaCeldaHorario(l, h, etiquetaAusencia, onClickAttr){
+  const cursor = onClickAttr ? " cursor:pointer;" : "";
+  if (etiquetaAusencia){
+    return `<div ${onClickAttr}style="border-radius:8px; padding:4px 6px; background:#000; color:#fff; font-weight:700; font-size:10.3px;${cursor}">${escapeHtml(etiquetaAusencia)}</div>`;
+  }
+  if (l && h){
+    const color = h.COLOR || COLOR_TURNO_SIN_DEFINIR;
+    return `<div ${onClickAttr}style="border-radius:8px; padding:4px 6px; background:${color}; box-shadow:0 0 0 1px rgba(0,0,0,.08); text-align:left; line-height:1.25;${cursor}">
+      <b style="display:block; font-size:10.8px;">${escapeHtml(l.NOMBRE)}</b><span style="font-size:10px;">${escapeHtml(textoHorarioTurno12(h))}</span>
+    </div>`;
+  }
+  return `<div ${onClickAttr}style="border-radius:8px; padding:4px 6px; border:1.5px dashed var(--paper-line); color:var(--ink-soft); font-size:10.3px;${cursor}">Sin asignar</div>`;
 }
 
 function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar, ausenciaPorClave){
@@ -20185,28 +20244,37 @@ function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, a
               const lugarKeyActual = actual ? actual.LUGAR_KEY : "";
               const horarioKeyActual = actual ? actual.HORARIO_KEY : "";
               const etiquetaAusencia = ausenciaPorClave ? ausenciaPorClave[emp.key + "|" + fechaISO] : null;
+              const l = lugaresDelDepto.find(x => x.key === lugarKeyActual);
+              const h = horariosDelDepto.find(x => x.key === horarioKeyActual);
+
               if (!puedeGestionar){
-                if (etiquetaAusencia){
-                  return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center; background:#000; color:#fff; font-weight:700; font-size:10.5px;">${escapeHtml(etiquetaAusencia)}</td>`;
-                }
-                const l = lugaresDelDepto.find(x => x.key === lugarKeyActual);
-                const h = horariosDelDepto.find(x => x.key === horarioKeyActual);
-                const texto = l && h ? `${l.NOMBRE} — ${textoHorarioTurno12(h)}` : "—";
-                return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;">${escapeHtml(texto)}</td>`;
+                return `<td style="padding:4px; border:1px solid var(--paper-line); text-align:center;">${pastillaCeldaHorario(l, h, etiquetaAusencia, "")}</td>`;
               }
               if (faltaCatalogo){
                 return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center; font-size:9.5px; color:var(--ink-soft);">Faltan ${!lugaresDelDepto.length ? "lugares" : "turnos"}</td>`;
               }
+
+              const celdaAbierta = horariosEditarTodo || horariosCeldasAbiertas.has(emp.key + "|" + fechaISO);
+              if (!celdaAbierta){
+                const onClickAttr = `onclick="abrirEdicionCeldaHorario('${emp.key}', '${fechaISO}')" `;
+                return `<td style="padding:4px; border:1px solid var(--paper-line); text-align:center;">${pastillaCeldaHorario(l, h, etiquetaAusencia, onClickAttr)}</td>`;
+              }
+
+              const muestraBotones = !horariosEditarTodo;
               return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;${etiquetaAusencia ? " background:#000;" : ""}">
                 ${etiquetaAusencia ? `<div style="color:#fff; font-weight:700; font-size:9.5px; margin-bottom:2px;">${escapeHtml(etiquetaAusencia)}</div>` : ""}
-                <select id="lugar-asignado-${emp.key}-${fechaISO}" style="font-size:10px; width:180px; max-width:none; display:block; margin:0 auto 2px;" onchange="guardarHorarioAsignado('${emp.key}', '${fechaISO}')">
+                <select id="lugar-asignado-${emp.key}-${fechaISO}" style="font-size:10px; width:180px; max-width:none; display:block; margin:0 auto 2px;" ${muestraBotones ? "" : `onchange="guardarHorarioAsignado('${emp.key}', '${fechaISO}')"`}>
                   <option value="">Lugar…</option>
-                  ${lugaresDelDepto.map(l => `<option value="${l.key}"${l.key===lugarKeyActual?" selected":""}>${escapeHtml(l.NOMBRE)}</option>`).join("")}
+                  ${lugaresDelDepto.map(l2 => `<option value="${l2.key}"${l2.key===lugarKeyActual?" selected":""}>${escapeHtml(l2.NOMBRE)}</option>`).join("")}
                 </select>
-                <select id="turno-asignado-${emp.key}-${fechaISO}" style="font-size:10px; width:180px; max-width:none; display:block; margin:0 auto;" onchange="guardarHorarioAsignado('${emp.key}', '${fechaISO}')">
+                <select id="turno-asignado-${emp.key}-${fechaISO}" style="font-size:10px; width:180px; max-width:none; display:block; margin:0 auto;" ${muestraBotones ? "" : `onchange="guardarHorarioAsignado('${emp.key}', '${fechaISO}')"`}>
                   <option value="">Turno…</option>
-                  ${horariosDelDepto.map(h => `<option value="${h.key}"${h.key===horarioKeyActual?" selected":""}>${escapeHtml(h.NOMBRE)} — ${textoHorarioTurno12(h)}</option>`).join("")}
+                  ${horariosDelDepto.map(h2 => `<option value="${h2.key}"${h2.key===horarioKeyActual?" selected":""}>${escapeHtml(h2.NOMBRE)} — ${textoHorarioTurno12(h2)}</option>`).join("")}
                 </select>
+                ${muestraBotones ? `<div style="display:flex; gap:3px; margin-top:3px;">
+                  <button class="btn primary" style="flex:1; font-size:9.5px; padding:2px 0;" onclick="guardarCeldaHorarioInline('${emp.key}', '${fechaISO}')">Guardar</button>
+                  <button class="btn" style="flex:1; font-size:9.5px; padding:2px 0;" onclick="cancelarEdicionCeldaHorario('${emp.key}', '${fechaISO}')">Cancelar</button>
+                </div>` : ""}
               </td>`;
             }).join("")}
           </tr>`;
