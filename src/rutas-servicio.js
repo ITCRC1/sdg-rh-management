@@ -85,4 +85,88 @@ router.get("/personal-activo", async (req, res, next) => {
   }
 });
 
+// GET /api/servicio/horarios?propiedad=corcovado&desde=2026-12-07&hasta=2026-12-13
+//
+// Owner, 2026-12-12: «poner un tab por departamento del labour schedule… a la par de
+// headcount; los horarios del personal están en el app de SDG». Devuelve, para el
+// rango, los turnos asignados (módulo Horarios: horario_asignado:<empleado>:<fecha>)
+// con el turno y el lugar ya resueltos. Misma regla de lo mínimo que personal-activo:
+// nombre, departamento y puesto; nada de cédula, salario ni contacto. Rango máximo
+// de 62 días.
+const HORARIO_PREFIX = "cat_horario:";
+const LUGAR_PREFIX = "cat_lugar_trabajo:";
+const ASIGNADO_PREFIX = "horario_asignado:";
+
+function tramosDe(h) {
+  if (!h) return [];
+  if (h.TIPO === "quebrado")
+    return [[h.HORA_INICIO_1, h.HORA_FIN_1], [h.HORA_INICIO_2, h.HORA_FIN_2]].filter((t) => t[0] && t[1]);
+  return h.HORA_INICIO && h.HORA_FIN ? [[h.HORA_INICIO, h.HORA_FIN]] : [];
+}
+
+router.get("/horarios", async (req, res, next) => {
+  try {
+    const propiedad = String(req.query.propiedad || "corcovado");
+    const desde = fechaISO(req.query.desde), hasta = fechaISO(req.query.hasta);
+    if (!desde || !hasta || desde > hasta) return res.status(422).json({ error: "Rango de fechas inválido." });
+    if ((new Date(hasta) - new Date(desde)) / 86400000 > 62) return res.status(422).json({ error: "Máximo 62 días." });
+    const { rows } = await query(
+      `SELECT clave, valor FROM documentos
+        WHERE propiedad_id = $1 AND eliminado_en IS NULL
+          AND (clave LIKE 'cat\\_empleado:%' ESCAPE '\\' OR clave LIKE 'cat\\_puesto:%' ESCAPE '\\'
+               OR clave LIKE 'cat\\_horario:%' ESCAPE '\\' OR clave LIKE 'cat\\_lugar\\_trabajo:%' ESCAPE '\\'
+               OR (clave LIKE 'horario\\_asignado:%' ESCAPE '\\'
+                   AND split_part(clave, ':', 3) BETWEEN $2 AND $3))`,
+      [propiedad, desde, hasta]
+    );
+    const por = { [EMPLEADO_PREFIX]: {}, [PUESTO_PREFIX]: {}, [HORARIO_PREFIX]: {}, [LUGAR_PREFIX]: {} };
+    const asignados = [];
+    for (const r of rows) {
+      if (r.clave.startsWith(ASIGNADO_PREFIX)) { asignados.push(r); continue; }
+      for (const pre of Object.keys(por))
+        if (r.clave.startsWith(pre)) por[pre][r.clave] = leerValor(r.valor);
+    }
+    const personas = [], indice = {};
+    const persona = (claveEmp) => {
+      if (claveEmp in indice) return indice[claveEmp];
+      const e = por[EMPLEADO_PREFIX][claveEmp];
+      if (!e) return null;
+      const p = (e.PUESTO_KEY && por[PUESTO_PREFIX][PUESTO_PREFIX + e.PUESTO_KEY]) ||
+                (e.PUESTO_KEY && por[PUESTO_PREFIX][e.PUESTO_KEY]) || {};
+      indice[claveEmp] = personas.length;
+      personas.push({
+        nombre: String(e.NOMBRE || e.NOMBRE_EMP || "").trim(),
+        apellidos: String(e.APELLIDOS || e.APELLIDOS_EMP || "").trim(),
+        departamento: String(e.DEPARTAMENTO_EMP || p.DEPARTAMENTO_MINISTERIO || "").trim(),
+        puesto: String(p.PUESTO || "").trim(),
+        fecha_ingreso: fechaISO(e.FECHA_INGRESO_EMP),
+        archivado: !!e.ARCHIVADO,
+      });
+      return indice[claveEmp];
+    };
+    const asignaciones = [];
+    for (const r of asignados) {
+      // horario_asignado:<empleadoKey>:<fechaISO> — el empleadoKey puede llevar «:».
+      const resto = r.clave.slice(ASIGNADO_PREFIX.length);
+      const fecha = resto.slice(resto.lastIndexOf(":") + 1);
+      const emp = resto.slice(0, resto.lastIndexOf(":"));
+      const i = persona(emp.startsWith(EMPLEADO_PREFIX) ? emp : EMPLEADO_PREFIX + emp);
+      if (i === null) continue;
+      const v = leerValor(r.valor);
+      const h = por[HORARIO_PREFIX][v.HORARIO_KEY] || por[HORARIO_PREFIX][HORARIO_PREFIX + v.HORARIO_KEY];
+      const l = por[LUGAR_PREFIX][v.LUGAR_KEY] || por[LUGAR_PREFIX][LUGAR_PREFIX + v.LUGAR_KEY] || {};
+      asignaciones.push({
+        persona: i, fecha,
+        turno: h ? String(h.NOMBRE || "").trim() : "",
+        tipo: h ? String(h.TIPO || "") : "",
+        tramos: tramosDe(h),
+        lugar: String(l.NOMBRE || "").trim(),
+      });
+    }
+    res.json({ propiedad, desde, hasta, generado: new Date().toISOString(), personas, asignaciones });
+  } catch (e) {
+    next(e);
+  }
+});
+
 module.exports = router;
