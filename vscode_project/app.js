@@ -18936,6 +18936,11 @@ const HORARIO_ASIGNADO_PREFIX = "horario_asignado:";
 
 let horariosFiltroDepto = "todos"; // master/gerente: "todos" o un departamento específico
 let horariosSemanaDesde = null; // ISO del lunes de la semana activa en la grilla de asignación
+// "empleado" (grilla de siempre, una fila por persona, editable) o "lugar"
+// (una fila por lugar de trabajo, de solo lectura, con un chip de color por
+// persona asignada ese día — pedido explícito del usuario para ver de un
+// vistazo quién está en cada lugar cada día, ej. los 3 lugares de Cocina).
+let horariosVistaPor = "empleado";
 let horariosDeptoActivoActual = null; // departamento efectivo del último render (ver guardarNuevoHorario/guardarNuevoLugarTrabajo)
 let horariosCacheParaModal = { empleadosVisibles: [], horariosVisibles: [], lugaresVisibles: [], deptoActivo: null, semanaDesdeISO: null }; // ver abrirModalAsignacionMasiva
 
@@ -19002,7 +19007,8 @@ async function guardarNuevoHorario(){
   if (!nombre){ if (status) status.innerHTML = `<span style="color:#b23b3b;">Escribí el nombre del turno.</span>`; return; }
   if (!depto){ if (status) status.innerHTML = `<span style="color:#b23b3b;">Elegí el departamento.</span>`; return; }
 
-  const valor = { NOMBRE: nombre, TIPO: tipo, DEPARTAMENTO_MINISTERIO: depto };
+  const color = (document.getElementById("horario-nuevo-color")||{}).value || PALETA_COLORES_TURNO[0];
+  const valor = { NOMBRE: nombre, TIPO: tipo, DEPARTAMENTO_MINISTERIO: depto, COLOR: color };
   if (tipo === "quebrado"){
     const inicio1 = (document.getElementById("horario-nuevo-inicio1")||{}).value;
     const fin1 = (document.getElementById("horario-nuevo-fin1")||{}).value;
@@ -19025,9 +19031,61 @@ async function guardarNuevoHorario(){
   }catch(e){ if (status) status.innerHTML = `<span style="color:#b23b3b;">No se pudo crear: ${escapeHtml(e.message)}</span>`; }
 }
 
-// Exclusivo de master/gerente (ver puedeEliminar en renderSeccionTurnosFijos)
-// — jefatura nunca puede borrar nada vía DELETE (A.requiereEscritura en el
-// servidor la excluye por completo, sin importar la clave).
+// Clave del turno que está en modo edición ahora mismo (o null) — mismo
+// patrón que boteEnEdicion/rutaBoteEnEdicion (ver Bitácoras): corrige el
+// turno SIN borrar y recrear, así conserva la misma clave y los días ya
+// asignados con él no pierden su nombre.
+let horarioEnEdicion = null;
+function editarHorario(key){
+  horarioEnEdicion = key;
+  renderHorariosPanel();
+}
+function cancelarEdicionHorario(){
+  horarioEnEdicion = null;
+  renderHorariosPanel();
+}
+async function guardarEdicionHorario(key){
+  const status = document.getElementById("horarios-status");
+  const nombre = ((document.getElementById("horario-editar-nombre")||{}).value || "").trim();
+  const tipo = (document.getElementById("horario-editar-tipo")||{}).value || "fijo";
+  const color = (document.getElementById("horario-editar-color")||{}).value || PALETA_COLORES_TURNO[0];
+  if (!nombre){ if (status) status.innerHTML = `<span style="color:#b23b3b;">Escribí el nombre del turno.</span>`; return; }
+
+  const campos = { NOMBRE: nombre, TIPO: tipo, COLOR: color };
+  if (tipo === "quebrado"){
+    const inicio1 = (document.getElementById("horario-editar-inicio1")||{}).value;
+    const fin1 = (document.getElementById("horario-editar-fin1")||{}).value;
+    const inicio2 = (document.getElementById("horario-editar-inicio2")||{}).value;
+    const fin2 = (document.getElementById("horario-editar-fin2")||{}).value;
+    if (!inicio1 || !fin1 || !inicio2 || !fin2){ if (status) status.innerHTML = `<span style="color:#b23b3b;">Completá los dos bloques de horario (entrada y salida).</span>`; return; }
+    Object.assign(campos, { HORA_INICIO_1: inicio1, HORA_FIN_1: fin1, HORA_INICIO_2: inicio2, HORA_FIN_2: fin2 });
+  } else {
+    const inicio = (document.getElementById("horario-editar-inicio")||{}).value;
+    const fin = (document.getElementById("horario-editar-fin")||{}).value;
+    if (!inicio || !fin){ if (status) status.innerHTML = `<span style="color:#b23b3b;">Completá hora de inicio y hora de fin.</span>`; return; }
+    Object.assign(campos, { HORA_INICIO: inicio, HORA_FIN: fin });
+  }
+
+  try{
+    const r = await window.storage.get(key, false);
+    const actual = r && r.value ? JSON.parse(r.value) : {};
+    const nuevo = { ...actual, ...campos };
+    // Si cambió de tipo, limpia los campos del tipo anterior para no dejar
+    // horas viejas guardadas (ej. HORA_INICIO_1/2 colgando de un turno que
+    // ahora es "fijo") — textoHorarioTurno solo lee los del TIPO actual, así
+    // que no afecta lo que se ve, pero sí evita datos muertos en el registro.
+    if (tipo === "quebrado"){ delete nuevo.HORA_INICIO; delete nuevo.HORA_FIN; }
+    else { delete nuevo.HORA_INICIO_1; delete nuevo.HORA_FIN_1; delete nuevo.HORA_INICIO_2; delete nuevo.HORA_FIN_2; }
+    await window.storage.set(key, JSON.stringify(nuevo), false);
+    horarioEnEdicion = null;
+    statusMsg("Turno actualizado.");
+    renderHorariosPanel();
+  }catch(e){ if (status) status.innerHTML = `<span style="color:#b23b3b;">No se pudo guardar: ${escapeHtml(e.message)}</span>`; }
+}
+
+// Jefatura puede eliminar turnos/lugares de SU PROPIO departamento (el
+// servidor valida el alcance aparte, ver puedeBorrarClave en rutas-datos.js)
+// — master/gerente siguen pudiendo borrar cualquiera, sin ese límite.
 async function eliminarHorario(key){
   if (!confirm("¿Eliminar este turno fijo? Los días ya asignados con él quedan sin turno (no se borran, pero dejan de mostrar un nombre).")) return;
   try{
@@ -19244,14 +19302,52 @@ function textoHorarioTurno12(h){
 }
 
 // Muestra el par de campos de hora según el tipo elegido en el formulario de
-// "Agregar turno" — un solo rango para "fijo", dos rangos independientes
-// (con su propio hueco al medio) para "quebrado".
-function actualizarCamposTipoTurno(){
-  const tipo = (document.getElementById("horario-nuevo-tipo")||{}).value || "fijo";
-  const wrapFijo = document.getElementById("horario-nuevo-fijo-wrap");
-  const wrapQuebrado = document.getElementById("horario-nuevo-quebrado-wrap");
+// "Agregar turno"/"Editar turno" — un solo rango para "fijo", dos rangos
+// independientes (con su propio hueco al medio) para "quebrado". `prefijo`
+// distingue el formulario de alta ("horario-nuevo", default) del de edición
+// ("horario-editar") — mismos ids de wraps/tipo con otro prefijo, para poder
+// tener los dos formularios en el DOM sin que se pisen los ids.
+function actualizarCamposTipoTurno(prefijo){
+  prefijo = prefijo || "horario-nuevo";
+  const tipo = (document.getElementById(`${prefijo}-tipo`)||{}).value || "fijo";
+  const wrapFijo = document.getElementById(`${prefijo}-fijo-wrap`);
+  const wrapQuebrado = document.getElementById(`${prefijo}-quebrado-wrap`);
   if (wrapFijo) wrapFijo.style.display = tipo === "quebrado" ? "none" : "flex";
   if (wrapQuebrado) wrapQuebrado.style.display = tipo === "quebrado" ? "flex" : "none";
+}
+
+// 20 tonalidades pastel parejas (mismo matiz espaciado cada 18°, saturación y
+// luminosidad fijas y suaves) para que quien crea un turno le ponga un color
+// propio — pedido explícito del usuario: "básicos pastel... no colores
+// brillantes". Se guarda el string hsl(...) tal cual en COLOR del turno,
+// nunca un índice: si el día de mañana se reordena esta lista, los turnos ya
+// creados no deben cambiar de color solos.
+const PALETA_COLORES_TURNO = Array.from({ length: 20 }, (_, i) => `hsl(${i * 18}, 55%, 85%)`);
+
+// Selector de color: una fila de pastillas clickeables (no un <select> de
+// texto, para que de verdad se vea el color al elegir) que guarda el valor
+// en un <input type="hidden"> con el mismo id de siempre — el resto del
+// código (guardarNuevoHorario/guardarEdicionHorario) lo lee igual que
+// cualquier otro campo del formulario.
+function renderSelectorColorTurno(idHidden, colorActual){
+  const elegido = colorActual || PALETA_COLORES_TURNO[0];
+  return `<label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Color
+    <div id="${idHidden}__sw" style="display:flex; flex-wrap:wrap; gap:4px; max-width:210px;">
+      ${PALETA_COLORES_TURNO.map(c => `<div data-color="${c}" title="${c}" onclick="elegirColorTurno('${idHidden}', '${c}')"
+          style="width:18px; height:18px; border-radius:4px; cursor:pointer; background:${c}; box-shadow:0 0 0 1px rgba(0,0,0,.15), 0 0 0 2px ${c === elegido ? "var(--navy-deep)" : "transparent"};"></div>`).join("")}
+    </div>
+    <input type="hidden" id="${idHidden}" value="${escapeHtml(elegido)}">
+  </label>`;
+}
+function elegirColorTurno(idHidden, color){
+  const hidden = document.getElementById(idHidden);
+  if (hidden) hidden.value = color;
+  const cont = document.getElementById(idHidden + "__sw");
+  if (!cont) return;
+  Array.from(cont.children).forEach(div => {
+    const esElegido = div.getAttribute("data-color") === color;
+    div.style.boxShadow = `0 0 0 1px rgba(0,0,0,.15), 0 0 0 2px ${esElegido ? "var(--navy-deep)" : "transparent"}`;
+  });
 }
 
 function renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar, puedeEliminar){
@@ -19259,10 +19355,61 @@ function renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar,
   const filasHtml = horariosVisibles.length
     ? horariosVisibles.slice()
         .sort((a, b) => (a.DEPARTAMENTO_MINISTERIO||"").localeCompare(b.DEPARTAMENTO_MINISTERIO||"") || (a.NOMBRE||"").localeCompare(b.NOMBRE||"", "es"))
-        .map(h => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--paper-line);">
-          <div style="font-size:12.5px;"><b>${textoHorarioTurno(h)}</b> — ${escapeHtml(h.NOMBRE||"")}${necesitaSelectorDepto ? ` · ${escapeHtml(h.DEPARTAMENTO_MINISTERIO||"")}` : ""}</div>
-          ${puedeEliminar ? `<button class="del" style="padding:4px 10px; font-size:11px;" onclick="eliminarHorario('${h.key}')">🗑️ Eliminar</button>` : ""}
-        </div>`).join("")
+        .map(h => {
+          if (puedeGestionar && horarioEnEdicion === h.key){
+            const esQuebrado = h.TIPO === "quebrado";
+            return `<div style="padding:8px 0; border-bottom:1px solid var(--paper-line);">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Nombre del turno
+                  <input type="text" id="horario-editar-nombre" value="${escapeHtml(h.NOMBRE||"")}" style="min-width:160px;">
+                </label>
+                <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Tipo
+                  <select id="horario-editar-tipo" onchange="actualizarCamposTipoTurno('horario-editar');">
+                    <option value="fijo"${esQuebrado ? "" : " selected"}>Fijo (un solo rango)</option>
+                    <option value="quebrado"${esQuebrado ? " selected" : ""}>Quebrado (dos rangos con hueco al medio)</option>
+                  </select>
+                </label>
+                <div id="horario-editar-fijo-wrap" style="display:${esQuebrado ? "none" : "flex"}; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Hora de inicio
+                    ${renderHora12("horario-editar-inicio", h.HORA_INICIO||"")}
+                  </label>
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Hora de fin
+                    ${renderHora12("horario-editar-fin", h.HORA_FIN||"")}
+                  </label>
+                </div>
+                <div id="horario-editar-quebrado-wrap" style="display:${esQuebrado ? "flex" : "none"}; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Bloque 1 — entrada
+                    ${renderHora12("horario-editar-inicio1", h.HORA_INICIO_1||"")}
+                  </label>
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Bloque 1 — salida
+                    ${renderHora12("horario-editar-fin1", h.HORA_FIN_1||"")}
+                  </label>
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Bloque 2 — entrada
+                    ${renderHora12("horario-editar-inicio2", h.HORA_INICIO_2||"")}
+                  </label>
+                  <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Bloque 2 — salida
+                    ${renderHora12("horario-editar-fin2", h.HORA_FIN_2||"")}
+                  </label>
+                </div>
+                ${renderSelectorColorTurno("horario-editar-color", h.COLOR)}
+              </div>
+              <div style="margin-top:8px; display:flex; gap:6px;">
+                <button class="btn primary" style="padding:3px 10px; font-size:11px;" onclick="guardarEdicionHorario('${h.key}')">💾 Guardar</button>
+                <button class="btn" style="padding:3px 10px; font-size:11px;" onclick="cancelarEdicionHorario()">Cancelar</button>
+              </div>
+            </div>`;
+          }
+          return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid var(--paper-line);">
+          <div style="font-size:12px; display:flex; align-items:center; gap:6px;">
+            <span style="display:inline-block; width:12px; height:12px; border-radius:3px; background:${h.COLOR || "transparent"}; box-shadow:0 0 0 1px rgba(0,0,0,.15); flex:none;"></span>
+            <span><b>${textoHorarioTurno(h)}</b> — ${escapeHtml(h.NOMBRE||"")}${necesitaSelectorDepto ? ` · ${escapeHtml(h.DEPARTAMENTO_MINISTERIO||"")}` : ""}</span>
+          </div>
+          <div style="display:flex; gap:4px; flex:none;">
+            ${puedeGestionar ? `<button class="btn" style="padding:2px 7px; font-size:10px;" onclick="editarHorario('${h.key}')">✏️ Editar</button>` : ""}
+            ${puedeEliminar ? `<button class="del" style="padding:2px 7px; font-size:10px;" onclick="eliminarHorario('${h.key}')">🗑️ Eliminar</button>` : ""}
+          </div>
+        </div>`;
+        }).join("")
     : `<div class="empty-state" style="padding:8px 0;">No hay turnos fijos creados${deptoActivo ? " para este departamento" : ""} todavía.</div>`;
 
   const formHtml = puedeGestionar ? `
@@ -19271,7 +19418,7 @@ function renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar,
         <input type="text" id="horario-nuevo-nombre" placeholder="Ej. Turno Mañana" style="min-width:160px;">
       </label>
       <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Tipo
-        <select id="horario-nuevo-tipo" onchange="actualizarCamposTipoTurno();">
+        <select id="horario-nuevo-tipo" onchange="actualizarCamposTipoTurno('horario-nuevo');">
           <option value="fijo">Fijo (un solo rango)</option>
           <option value="quebrado">Quebrado (dos rangos con hueco al medio)</option>
         </select>
@@ -19298,6 +19445,7 @@ function renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar,
           ${renderHora12("horario-nuevo-fin2", "")}
         </label>
       </div>
+      ${renderSelectorColorTurno("horario-nuevo-color", null)}
       ${necesitaSelectorDepto ? `<label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">Departamento
         <select id="horario-nuevo-depto">
           <option value="">— Elegí —</option>
@@ -19324,9 +19472,9 @@ function renderSeccionLugaresTrabajo(lugaresVisibles, deptoActivo, puedeGestiona
   const filasHtml = lugaresVisibles.length
     ? lugaresVisibles.slice()
         .sort((a, b) => (a.DEPARTAMENTO_MINISTERIO||"").localeCompare(b.DEPARTAMENTO_MINISTERIO||"") || (a.NOMBRE||"").localeCompare(b.NOMBRE||"", "es"))
-        .map(l => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--paper-line);">
-          <div style="font-size:12.5px;"><b>${escapeHtml(l.NOMBRE||"")}</b>${necesitaSelectorDepto ? ` · ${escapeHtml(l.DEPARTAMENTO_MINISTERIO||"")}` : ""}</div>
-          ${puedeEliminar ? `<button class="del" style="padding:4px 10px; font-size:11px;" onclick="eliminarLugarTrabajo('${l.key}')">🗑️ Eliminar</button>` : ""}
+        .map(l => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid var(--paper-line);">
+          <div style="font-size:12px;"><b>${escapeHtml(l.NOMBRE||"")}</b>${necesitaSelectorDepto ? ` · ${escapeHtml(l.DEPARTAMENTO_MINISTERIO||"")}` : ""}</div>
+          ${puedeEliminar ? `<button class="del" style="padding:2px 7px; font-size:10px;" onclick="eliminarLugarTrabajo('${l.key}')">🗑️ Eliminar</button>` : ""}
         </div>`).join("")
     : `<div class="empty-state" style="padding:8px 0;">No hay lugares de trabajo creados${deptoActivo ? " para este departamento" : ""} todavía.</div>`;
 
@@ -19859,6 +20007,16 @@ async function importarPlantillaHorarios(inputEl){
   }
 }
 
+function cambiarVistaHorarios(valor){
+  horariosVistaPor = valor;
+  renderHorariosPanel();
+}
+
+// Color de respaldo para un turno creado ANTES de que existiera el campo
+// COLOR (ver PALETA_COLORES_TURNO) — gris neutro, para que la vista por
+// lugar no quede con una pastilla sin color en vez de romper.
+const COLOR_TURNO_SIN_DEFINIR = "#e3e0d6";
+
 function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, semanaDesdeISO, puedeGestionar, deptoActivo){
   const dias = [];
   for (let i = 0; i < 7; i++){
@@ -19874,6 +20032,7 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
   const semanaSiguiente = new Date(semanaDesdeISO + "T00:00:00"); semanaSiguiente.setDate(semanaSiguiente.getDate() + 7);
   const semanaAnteriorISO = isoDeFechaLocal(semanaAnterior);
   const semanaSiguienteISO = isoDeFechaLocal(semanaSiguiente);
+  const vistaPorLugar = horariosVistaPor === "lugar";
 
   return `<div class="section-card" style="margin-bottom:14px;"><div class="section-body">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
@@ -19885,8 +20044,14 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
         <button class="btn" onclick="horariosSemanaDesde='${semanaSiguienteISO}'; renderHorariosPanel();">Semana siguiente →</button>
       </div>
     </div>
-    <div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Por cada día se elige primero el <b>lugar de trabajo</b> y después el <b>turno</b> — los dos son obligatorios juntos.</div>
-    ${puedeGestionar ? (deptoActivo ? `
+    <div style="display:inline-flex; border:1px solid var(--paper-line); border-radius:8px; overflow:hidden; margin-bottom:10px;">
+      <button onclick="cambiarVistaHorarios('empleado')" style="border:none; cursor:pointer; padding:5px 14px; font-size:11.5px; background:${vistaPorLugar ? "transparent" : "var(--navy-deep)"}; color:${vistaPorLugar ? "var(--ink-soft)" : "#fff"}; font-weight:${vistaPorLugar ? "400" : "700"};">Ver por: Empleado</button>
+      <button onclick="cambiarVistaHorarios('lugar')" style="border:none; cursor:pointer; padding:5px 14px; font-size:11.5px; background:${vistaPorLugar ? "var(--navy-deep)" : "transparent"}; color:${vistaPorLugar ? "#fff" : "var(--ink-soft)"}; font-weight:${vistaPorLugar ? "700" : "400"};">Ver por: Lugar de trabajo</button>
+    </div>
+    ${vistaPorLugar
+      ? `<div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Quién trabaja en cada lugar, cada día — de solo lectura: para asignar o corregir, volvé a "Ver por: Empleado".</div>`
+      : `<div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Por cada día se elige primero el <b>lugar de trabajo</b> y después el <b>turno</b> — los dos son obligatorios juntos.</div>`}
+    ${(!vistaPorLugar && puedeGestionar) ? (deptoActivo ? `
     <div class="section-card" style="margin-bottom:10px; border-color:var(--leaf);"><div class="section-body" style="padding:10px;">
       <div style="font-weight:700; margin-bottom:4px;">📋 Plantilla para completar fuera del sistema</div>
       <div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Para que jefatura complete el horario de su equipo en Excel (con lista desplegable de lugar/turno ya cargada) y lo suba de vuelta — el sistema lo lee y rellena los horarios solo.</div>
@@ -19897,8 +20062,15 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
       </div>
     </div></div>` : `
     <div class="hint" style="margin-bottom:10px;">📋 Elegí un departamento específico arriba para descargar o subir la plantilla de horarios (es una plantilla por departamento).</div>`) : ""}
-    ${!empleadosOrdenados.length ? `<div class="empty-state">No hay empleados activos en este alcance.</div>` : `
-    <div style="overflow-x:auto;">
+    ${vistaPorLugar
+      ? renderGrillaHorarioPorLugar(lugares, horarios, asignadosPorClave, empleadosOrdenados, dias, deptoActivo)
+      : renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar)}
+  </div></div>`;
+}
+
+function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar){
+  if (!empleadosOrdenados.length) return `<div class="empty-state">No hay empleados activos en este alcance.</div>`;
+  return `<div style="overflow-x:auto;">
     <table style="border-collapse:collapse; font-size:11px;">
       <thead><tr>
         <th style="position:sticky; left:0; background:var(--paper); padding:4px 8px; text-align:left; border:1px solid var(--paper-line);">Empleado</th>
@@ -19943,8 +20115,73 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
         }).join("")}
       </tbody>
     </table>
-    </div>`}
-  </div></div>`;
+    </div>`;
+}
+
+// Vista agrupada por lugar de trabajo (una fila = un lugar, no un empleado):
+// para cada día, quién tiene ese lugar asignado — de solo lectura, pensada
+// para ver de un vistazo la cobertura de cada lugar (ej. los 3 lugares de
+// Cocina) en vez de tener que leer fila por fila de cada persona. Reutiliza
+// el mismo COLOR del turno que ya se define en "Turnos fijos" (ver
+// PALETA_COLORES_TURNO) para pintar cada pastilla, así el color se define
+// una sola vez y se ve igual en las dos vistas.
+function renderGrillaHorarioPorLugar(lugares, horarios, asignadosPorClave, empleadosOrdenados, dias, deptoActivo){
+  const lugaresVisibles = (deptoActivo ? lugares.filter(l => l.DEPARTAMENTO_MINISTERIO === deptoActivo) : lugares.slice())
+    .sort((a, b) => (a.DEPARTAMENTO_MINISTERIO||"").localeCompare(b.DEPARTAMENTO_MINISTERIO||"") || (a.NOMBRE||"").localeCompare(b.NOMBRE||"", "es"));
+  if (!lugaresVisibles.length) return `<div class="empty-state">No hay lugares de trabajo creados${deptoActivo ? " para este departamento" : ""} todavía.</div>`;
+
+  const horariosPorKey = {}; horarios.forEach(h => { horariosPorKey[h.key] = h; });
+  // lugarKey|fechaISO -> [{ emp, horario }], para no recorrer todos los
+  // empleados de nuevo por cada celda de la tabla.
+  const porLugarFecha = {};
+  empleadosOrdenados.forEach(emp => {
+    dias.forEach(fechaISO => {
+      const actual = asignadosPorClave[`${HORARIO_ASIGNADO_PREFIX}${emp.key}:${fechaISO}`];
+      if (!actual) return;
+      const k = actual.LUGAR_KEY + "|" + fechaISO;
+      (porLugarFecha[k] = porLugarFecha[k] || []).push({ emp, horario: horariosPorKey[actual.HORARIO_KEY] || null });
+    });
+  });
+
+  // nombre del turno -> { color, texto }, para la leyenda de abajo (sin
+  // repetir) — se llena de paso mientras se arman las celdas.
+  const coloresLeyenda = new Map();
+  const celda = (lugarKey, fechaISO) => {
+    const entradas = porLugarFecha[lugarKey + "|" + fechaISO] || [];
+    if (!entradas.length) return `<td style="padding:4px; border:1px solid var(--paper-line); text-align:center; color:#b9b3a4; font-size:11px;">—</td>`;
+    const chips = entradas.map(({ emp, horario }) => {
+      const color = (horario && horario.COLOR) || COLOR_TURNO_SIN_DEFINIR;
+      if (horario) coloresLeyenda.set(horario.NOMBRE, { color, texto: textoHorarioTurno12(horario) });
+      return `<span style="display:block; border-radius:6px; padding:2px 5px; margin-bottom:2px; font-size:10.3px; line-height:1.25; background:${color}; box-shadow:0 0 0 1px rgba(0,0,0,.08); text-align:left;">
+        <b style="display:block;">${escapeHtml(nombreCompletoEmpleado(emp)||emp.key)}</b>${horario ? escapeHtml(textoHorarioTurno12(horario)) : ""}
+      </span>`;
+    }).join("");
+    return `<td style="padding:3px; border:1px solid var(--paper-line); vertical-align:top; min-width:120px;">${chips}</td>`;
+  };
+
+  const filasHtml = lugaresVisibles.map(l => `<tr>
+    <td style="position:sticky; left:0; background:var(--paper); padding:4px 8px; border:1px solid var(--paper-line); white-space:nowrap; font-weight:700; font-size:12px; color:var(--navy-deep);">
+      ${escapeHtml(l.NOMBRE||"")}${!deptoActivo ? `<div style="font-weight:400; font-size:10px; color:var(--ink-soft);">${escapeHtml(l.DEPARTAMENTO_MINISTERIO||"")}</div>` : ""}
+    </td>
+    ${dias.map(fechaISO => celda(l.key, fechaISO)).join("")}
+  </tr>`).join("");
+
+  const leyendaHtml = coloresLeyenda.size ? `<div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; padding-top:10px; border-top:1px dashed var(--paper-line);">
+    ${Array.from(coloresLeyenda.entries()).map(([nombre, info]) => `<div style="display:flex; align-items:center; gap:5px; font-size:11px; color:var(--ink-soft);">
+      <span style="width:12px; height:12px; border-radius:4px; background:${info.color}; box-shadow:0 0 0 1px rgba(0,0,0,.15); flex:none;"></span>${escapeHtml(nombre)} (${escapeHtml(info.texto)})
+    </div>`).join("")}
+  </div>` : "";
+
+  return `<div style="overflow-x:auto;">
+    <table style="border-collapse:collapse; font-size:11px;">
+      <thead><tr>
+        <th style="position:sticky; left:0; background:var(--paper); padding:4px 8px; text-align:left; border:1px solid var(--paper-line);">Lugar</th>
+        ${dias.map(d => { const dObj = new Date(d + "T00:00:00"); return `<th style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;">${DIA_SEMANA_CORTO_HORARIOS[dObj.getDay()]}<br>${dObj.getDate()}</th>`; }).join("")}
+      </tr></thead>
+      <tbody>${filasHtml}</tbody>
+    </table>
+    </div>
+    ${leyendaHtml}`;
 }
 
 // Versión de solo lectura para un único empleado — usada por "Mi
@@ -20045,8 +20282,12 @@ async function renderHorariosPanel(){
       </div>`;
     }
 
-    html += renderSeccionLugaresTrabajo(lugaresVisibles, deptoActivo, puedeGestionar, puedeAprobar);
-    html += renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar, puedeAprobar);
+    // puedeEliminar = puedeGestionar (no solo puedeAprobar): jefatura ya
+    // puede borrar cat_horario:/cat_lugar_trabajo: de su propio departamento
+    // (ver puedeBorrarClave en rutas-datos.js) — pedido explícito del
+    // usuario, antes exclusivo de master/gerente.
+    html += renderSeccionLugaresTrabajo(lugaresVisibles, deptoActivo, puedeGestionar, puedeGestionar);
+    html += renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar, puedeGestionar);
     html += renderSeccionAsignacionRapida(empleadosVisibles, horariosVisibles, lugaresVisibles, deptoActivo, horariosSemanaDesde, puedeGestionar);
     html += renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, horariosSemanaDesde, puedeGestionar, deptoActivo);
 
@@ -20367,9 +20608,10 @@ async function guardarNuevoBote(){
   }catch(e){ if (status) status.innerHTML = `<span style="color:#b23b3b;">No se pudo crear: ${escapeHtml(e.message)}</span>`; }
 }
 
-// Exclusivo de master/gerente (igual que eliminarHorario/eliminarLugarTrabajo)
-// — jefatura nunca puede borrar nada vía DELETE (A.requiereEscritura en el
-// servidor la excluye por completo).
+// Exclusivo de master/gerente — a diferencia de eliminarHorario/
+// eliminarLugarTrabajo (que ahora jefatura también puede usar, ver
+// puedeBorrarClave en rutas-datos.js), los catálogos de Bitácoras (botes/
+// rutas/máquinas) siguen vetados para jefatura sin excepción.
 async function eliminarBote(key){
   if (!confirm("¿Eliminar este bote? Los reportes diarios que ya tenía guardados quedan igual, pero sin nombre.")) return;
   try{

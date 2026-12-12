@@ -266,6 +266,31 @@ async function lugarTrabajoPerteneceAEquipo(propiedad, claveLugar, departamentoL
   return !!lugar && lugar.DEPARTAMENTO_MINISTERIO === departamentoLider;
 }
 
+// Permiso de BORRADO (ver DELETE /:clave(*) más abajo) — por defecto solo
+// master/gerente, igual que antes. Única excepción: jefatura puede borrar
+// cat_horario:/cat_lugar_trabajo: de su propio departamento, el mismo
+// alcance angosto que ya tiene para crearlos/editarlos (ver
+// puedeEscribirClave) — pedido explícito del usuario (antes jefatura podía
+// crear turnos pero nunca eliminar uno mal creado). Todo lo demás le sigue
+// vetado sin excepción, igual que requiereEscritura hacía antes de este
+// chequeo por clave.
+async function puedeBorrarClave(usuario, propiedad, clave) {
+  // Misma excepción personal que puedeEscribirClave (ver ahí): de solo
+  // lectura en Horarios sin excepción, aunque su rol normalmente sí pueda
+  // borrar cualquier otra cosa.
+  if (usuario.soloVerHorarios && (clave.startsWith(HORARIO_PREFIX) || clave.startsWith(LUGAR_TRABAJO_PREFIX) || clave.startsWith(HORARIO_ASIGNADO_PREFIX))) {
+    return false;
+  }
+  if (A.PUEDEN_ESCRIBIR.has(usuario.rol)) return true;
+  if (usuario.rol === "jefatura" && clave.startsWith(HORARIO_PREFIX)) {
+    return horarioPerteneceAEquipo(propiedad, clave, usuario.puesto);
+  }
+  if (usuario.rol === "jefatura" && clave.startsWith(LUGAR_TRABAJO_PREFIX)) {
+    return lugarTrabajoPerteneceAEquipo(propiedad, clave, usuario.puesto);
+  }
+  return false;
+}
+
 // Bitácoras (ver renderBitacorasPanel en app.js) — mismo criterio que
 // horarioPerteneceAEquipo/lugarTrabajoPerteneceAEquipo: cat_bote:/
 // cat_ruta_bote:/cat_maquina: son catálogos con su propio
@@ -935,13 +960,24 @@ router.post("/_backfill-cuentas-empleado", A.requiereEscritura, async (req, res,
 // Nunca se borra la fila: se marca eliminado_en. El histórico conserva todas
 // las versiones y el registro se puede restaurar. Para contratos de personal
 // eso no es opcional.
+//
+// No usa A.requiereEscritura a secas porque jefatura SÍ puede borrar, pero
+// solo cat_horario:/cat_lugar_trabajo: de su propio departamento — un
+// permiso que depende de la clave, igual que puedeEscribirClave arriba (ver
+// puedeBorrarClave).
 // --------------------------------------------------------------------------
-router.delete("/:clave(*)", A.requiereEscritura, async (req, res, next) => {
+router.delete("/:clave(*)", async (req, res, next) => {
   try {
     const propiedad = propiedadDe(req);
     const clave = req.params.clave;
     if (!propiedad) return res.status(400).json({ error: "Sin propiedad asignada." });
     if (!claveValida(clave)) return res.status(400).json({ error: "Clave inválida." });
+    if (!(await puedeBorrarClave(req.usuario, propiedad, clave))) {
+      return res.status(403).json({
+        error: "Tu cuenta no tiene permiso para eliminar esto.",
+        codigo: "sin_permiso",
+      });
+    }
 
     const resultado = await conActor(actorDe(req), async (c) => {
       const { rows } = await c.query(
