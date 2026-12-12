@@ -23395,7 +23395,7 @@ async function renderDiasLibresVacacionesPanel(){
     // solicitud nueva desde cero (perdiendo el rastro de la rechazada).
     html += renderListaSolicitudesRechazadas(solicitudesVisibles, empleadosPorKey, puedeAprobar);
 
-    html += renderCalendarioMensual(empleadosVisibles, solicitudes, registrosHorasExtra, diasLibresMesCalendario, puestosPorKey);
+    html += renderCalendarioMensual(empleadosVisibles, solicitudes, registrosHorasExtra, diasLibresMesCalendario, puestosPorKey, puedeAprobar);
 
     html += renderSeccionDotacionPorDia(empleadosVisibles, solicitudesVisibles, registrosHorasExtra, departamentoDeEmpleado, dotacionDesde, dotacionHasta);
 
@@ -24760,11 +24760,11 @@ function etiquetaCalendarioParaDia(fechaISO, solicitudesEmp, registrosHorasExtra
   for (const s of solicitudesEmp){
     if (s.ESTADO !== "aprobada") continue;
     if (fechaISO >= s.FECHA_INICIO && fechaISO <= s.FECHA_FIN){
-      if (s.TIPO === "vacaciones") return { texto: "VAC", color: TIPOS_SOLICITUD_AUSENCIA.vacaciones.colorHex };
-      if (s.TIPO === "dia_libre") return { texto: "LIBRE", color: TIPOS_SOLICITUD_AUSENCIA.dia_libre.colorHex };
-      if (s.TIPO === "permiso_sin_goce") return { texto: "LIBRE", color: TIPOS_SOLICITUD_AUSENCIA.permiso_sin_goce.colorHex };
-      if (s.TIPO === "ausencia_medica") return { texto: "CITA", color: TIPOS_SOLICITUD_AUSENCIA.ausencia_medica.colorHex };
-      if (esCorcovado && s.TIPO === "dia_viaje") return { texto: "VIAJE", color: TIPOS_SOLICITUD_AUSENCIA.dia_viaje.colorHex };
+      if (s.TIPO === "vacaciones") return { texto: "VAC", color: TIPOS_SOLICITUD_AUSENCIA.vacaciones.colorHex, solicitudKey: s.key };
+      if (s.TIPO === "dia_libre") return { texto: "LIBRE", color: TIPOS_SOLICITUD_AUSENCIA.dia_libre.colorHex, solicitudKey: s.key };
+      if (s.TIPO === "permiso_sin_goce") return { texto: "LIBRE", color: TIPOS_SOLICITUD_AUSENCIA.permiso_sin_goce.colorHex, solicitudKey: s.key };
+      if (s.TIPO === "ausencia_medica") return { texto: "CITA", color: TIPOS_SOLICITUD_AUSENCIA.ausencia_medica.colorHex, solicitudKey: s.key };
+      if (esCorcovado && s.TIPO === "dia_viaje") return { texto: "VIAJE", color: TIPOS_SOLICITUD_AUSENCIA.dia_viaje.colorHex, solicitudKey: s.key };
     }
   }
   // Incapacidad es universal (aplica a cualquier propiedad) — por eso queda
@@ -24776,7 +24776,7 @@ function etiquetaCalendarioParaDia(fechaISO, solicitudesEmp, registrosHorasExtra
   if (horasDia && horasDia.TIPO_DIA === "incapacidad") return { texto: "INCAP", color: "FFE68A8A" };
   if (!esCorcovado) return null;
 
-  if (horasDia && horasDia.TIPO_DIA === "cumpleanos") return { texto: "CUMP", color: "FFE0C4F0" };
+  if (horasDia && horasDia.TIPO_DIA === "cumpleanos") return { texto: "CUMP", color: "FFE0C4F0", cumpleanos: { fecha: horasDia.FECHA, anio: horasDia.FECHA.slice(0, 4) } };
   if (horasDia && horasDia.TIPO_DIA === "dia_viaje") return { texto: "VIAJE", color: TIPOS_SOLICITUD_AUSENCIA.dia_viaje.colorHex };
 
   // El día ANTES de que arranque un bloque de "Día libre", "Vacaciones",
@@ -24797,15 +24797,15 @@ function etiquetaCalendarioParaDia(fechaISO, solicitudesEmp, registrosHorasExtra
     if (s.TIPO === "dia_libre" || s.TIPO === "vacaciones" || s.TIPO === "permiso_sin_goce" || s.TIPO === "ausencia_medica"){
       const diaAntes = new Date(s.FECHA_INICIO + "T00:00:00");
       diaAntes.setDate(diaAntes.getDate() - 1);
-      if (isoDeFechaLocal(diaAntes) === fechaISO) return { texto: "SALE", color: "FFD9D9D9" };
+      if (isoDeFechaLocal(diaAntes) === fechaISO) return { texto: "SALE", color: "FFD9D9D9", solicitudKey: s.key };
 
       const diaDespues = new Date(s.FECHA_FIN + "T00:00:00");
       diaDespues.setDate(diaDespues.getDate() + 1);
-      if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9" };
+      if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9", solicitudKey: s.key };
     } else if (s.TIPO === "dia_viaje"){
       const diaDespues = new Date(s.FECHA_FIN + "T00:00:00");
       diaDespues.setDate(diaDespues.getDate() + 1);
-      if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9" };
+      if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9", solicitudKey: s.key };
     }
   }
   // Incapacidad no tiene un único registro con FECHA_INICIO/FECHA_FIN como
@@ -24835,16 +24835,16 @@ function etiquetaCalendarioParaDia(fechaISO, solicitudesEmp, registrosHorasExtra
     if (r.ESTADO !== "aprobada" || r.TIPO_DIA !== "cumpleanos" || !r.FECHA) continue;
     const diaAntes = new Date(r.FECHA + "T00:00:00");
     diaAntes.setDate(diaAntes.getDate() - 1);
-    if (isoDeFechaLocal(diaAntes) === fechaISO) return { texto: "SALE", color: "FFD9D9D9" };
+    if (isoDeFechaLocal(diaAntes) === fechaISO) return { texto: "SALE", color: "FFD9D9D9", cumpleanos: { fecha: r.FECHA, anio: r.FECHA.slice(0, 4) } };
 
     const diaDespues = new Date(r.FECHA + "T00:00:00");
     diaDespues.setDate(diaDespues.getDate() + 1);
-    if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9" };
+    if (isoDeFechaLocal(diaDespues) === fechaISO) return { texto: "ENTRA", color: "FFD9D9D9", cumpleanos: { fecha: r.FECHA, anio: r.FECHA.slice(0, 4) } };
   }
   return null;
 }
 
-function renderCalendarioMensual(empleados, todasLasSolicitudes, registrosHorasExtra, mesStr, puestosPorKey){
+function renderCalendarioMensual(empleados, todasLasSolicitudes, registrosHorasExtra, mesStr, puestosPorKey, puedeAprobar){
   const [anio, mes] = mesStr.split("-").map(Number);
   const primerDia = new Date(anio, mes - 1, 1);
   const ultimoDia = new Date(anio, mes, 0);
@@ -24887,6 +24887,7 @@ function renderCalendarioMensual(empleados, todasLasSolicitudes, registrosHorasE
       <span style="background:#9FC5E8; padding:1px 6px; border-radius:3px; margin-left:6px;">VIAJE</span>
       <span style="background:#E0C4F0; padding:1px 6px; border-radius:3px; margin-left:6px;">CUMP</span>` : ""}
     </div>
+    ${puedeAprobar ? `<div style="font-size:10.5px; color:var(--ink-soft); margin-bottom:8px;">💡 Clic en una celda (VAC, LIBRE, CITA, VIAJE, SALE, ENTRA o CUMP) para corregirla directo, sin tener que buscarla abajo.</div>` : ""}
     <div style="overflow-x:auto;">
     <table style="border-collapse:collapse; font-size:10.5px; white-space:nowrap;">
       <thead><tr>
@@ -24902,7 +24903,26 @@ function renderCalendarioMensual(empleados, todasLasSolicitudes, registrosHorasE
             ${dias.map(d => {
               const fechaISO = isoDeFechaLocal(d);
               const etiqueta = etiquetaCalendarioParaDia(fechaISO, solicitudesEmp, horasEmp);
-              return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;${etiqueta ? ` background:#${etiqueta.color.slice(2)};` : ""}">${etiqueta ? escapeHtml(etiqueta.texto) : ""}</td>`;
+              // Clic para ir directo a corregir — pedido explícito del usuario
+              // (antes había que buscar la solicitud a mano en "Días libres y
+              // vacaciones otorgados"). Solo clickeable para quien puede
+              // aprobar (gerencia/master, los únicos que ven ese botón), y
+              // solo cuando la etiqueta de verdad viene de una solicitud o de
+              // un cumpleaños otorgado — "INCAP"/"CUMP" vía horas_extra suelto
+              // y el "ENTRA" de incapacidad no tienen todavía un modal propio.
+              let onClickAttr = "", cursorStyle = "";
+              if (etiqueta && puedeAprobar){
+                if (etiqueta.solicitudKey){
+                  onClickAttr = ` onclick="abrirModalCorregirSolicitud('${String(etiqueta.solicitudKey).replace(/'/g,"\\'")}')"`;
+                  cursorStyle = " cursor:pointer;";
+                } else if (etiqueta.cumpleanos){
+                  const empKeyEsc = String(emp.key).replace(/'/g, "\\'");
+                  const nombreEsc = (nombreCompletoEmpleado(emp) || emp.key).replace(/'/g, "\\'");
+                  onClickAttr = ` onclick="abrirModalCorregirCumpleanos('${empKeyEsc}', '${nombreEsc}', ${etiqueta.cumpleanos.anio}, '${etiqueta.cumpleanos.fecha}')"`;
+                  cursorStyle = " cursor:pointer;";
+                }
+              }
+              return `<td${onClickAttr} title="${onClickAttr ? "Clic para corregir" : ""}" style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;${cursorStyle}${etiqueta ? ` background:#${etiqueta.color.slice(2)};` : ""}">${etiqueta ? escapeHtml(etiqueta.texto) : ""}</td>`;
             }).join("")}
           </tr>`;
         }).join("")}
