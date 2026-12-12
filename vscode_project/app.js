@@ -19857,7 +19857,7 @@ async function exportarPlantillaHorarios(){
 
     const prop = getPropiedadActual();
     const nombrePropiedad = prop ? prop.nombre : "SDG RH Management";
-    const COLUMNAS = ["Empleado", "№ Empleado", ...dias.map(f => {
+    const COLUMNAS = ["Empleado", ...dias.map(f => {
       const dObj = new Date(f + "T00:00:00");
       return `${DIA_SEMANA_CORTO_HORARIOS[dObj.getDay()]} ${f}`;
     })];
@@ -19867,7 +19867,7 @@ async function exportarPlantillaHorarios(){
 
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet("HORARIOS");
-    ws.columns = [{ width: 26 }, { width: 14 }, ...dias.map(() => ({ width: 30 }))];
+    ws.columns = [{ width: 26 }, ...dias.map(() => ({ width: 30 }))];
 
     ws.mergeCells(1, 1, 1, COLUMNAS.length);
     const t = ws.getCell(1, 1); t.value = nombrePropiedad; t.fill = { type:"pattern", pattern:"solid", fgColor:{argb:NEGRO} }; t.font = { color:{argb:BLANCO}, bold:true, size:13 }; t.alignment = { horizontal:"center" };
@@ -19875,7 +19875,7 @@ async function exportarPlantillaHorarios(){
     const st = ws.getCell(2, 1); st.value = `Plantilla de horarios para completar — ${deptoActivo} — semana del ${fmtFechaSimple(semanaDesdeISO)}`; st.font = { italic:true, size:10 }; st.alignment = { horizontal:"center" };
     ws.mergeCells(3, 1, 3, COLUMNAS.length);
     const inst = ws.getCell(3, 1);
-    inst.value = `Por cada día, elegí de la lista desplegable el lugar y turno (ej. "${combos[1] || ""}"). Dejá la celda vacía si no querés cambiar ese día. Para borrar un turno ya asignado, elegí "${PLANTILLA_HORARIOS_SIN_ASIGNAR}". No borres ni cambies la columna "№ Empleado" — es la que usa el sistema para reconocer a cada persona al subir el archivo de vuelta.`;
+    inst.value = `Por cada día, elegí de la lista desplegable el lugar y turno (ej. "${combos[1] || ""}"). Dejá la celda vacía si no querés cambiar ese día. Para borrar un turno ya asignado, elegí "${PLANTILLA_HORARIOS_SIN_ASIGNAR}". No cambies los nombres de la columna "Empleado" — es la que usa el sistema para reconocer a cada persona al subir el archivo de vuelta.`;
     inst.font = { size: 9, color: { argb: "FF555555" } };
     inst.alignment = { horizontal:"left", wrapText:true, vertical:"middle" };
     ws.getRow(3).height = 30;
@@ -19898,14 +19898,11 @@ async function exportarPlantillaHorarios(){
       const celdaNombre = row.getCell(1);
       celdaNombre.value = nombreCompletoEmpleado(emp) || emp.key;
       celdaNombre.border = bordeCelda;
-      const celdaNumero = row.getCell(2);
-      celdaNumero.value = emp.NUMERO_EMPLEADO || "";
-      celdaNumero.border = bordeCelda;
       dias.forEach((fechaISO, i) => {
         const a = asignadosPorClave[`${HORARIO_ASIGNADO_PREFIX}${emp.key}:${fechaISO}`];
         const lugar = a ? lugaresPorKey[a.LUGAR_KEY] : null;
         const turno = a ? horariosPorKey[a.HORARIO_KEY] : null;
-        const cell = row.getCell(i + 3);
+        const cell = row.getCell(i + 2);
         cell.value = (lugar && turno) ? `${lugar.NOMBRE} — ${textoHorarioTurno12(turno)}` : "";
         cell.border = bordeCelda;
         cell.alignment = { horizontal:"center", wrapText:true };
@@ -20101,13 +20098,13 @@ async function importarPlantillaHorarios(inputEl){
 }
 
 // Formato "por empleado" (ver exportarPlantillaHorarios). Cada empleado se
-// reconoce primero por "№ Empleado" (columna que la plantilla trae a
-// propósito para esto, aunque la persona haya reordenado/editado nombres),
-// si no por nombre exacto, y si no por coincidencia difusa (mismo criterio
-// que el emparejado de colillas) — una fila que no matchea a nadie se
-// reporta, no se descarta en silencio. Una celda vacía significa "no tocar
-// ese día" — para borrar un turno ya asignado hay que elegir "(sin asignar)"
-// a propósito.
+// reconoce por "№ Empleado" si esa columna está presente (plantillas viejas
+// la traían; se mantiene el soporte por si alguien sube una ya descargada
+// antes), si no por nombre exacto, y si no por coincidencia difusa (mismo
+// criterio que el emparejado de colillas) — una fila que no matchea a nadie
+// se reporta, no se descarta en silencio. Una celda vacía significa "no
+// tocar ese día" — para borrar un turno ya asignado hay que elegir
+// "(sin asignar)" a propósito.
 async function procesarFilasPlantillaPorEmpleado(filas, columnasDias, activos, puestos, horarios, lugares){
   const puestosPorKey = {}; puestos.forEach(p => { puestosPorKey[p.key] = p; });
   const porNumero = {};
@@ -20244,7 +20241,20 @@ function cambiarVistaHorarios(valor){
 // lugar no quede con una pastilla sin color en vez de romper.
 const COLOR_TURNO_SIN_DEFINIR = "#e3e0d6";
 
-function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, semanaDesdeISO, puedeGestionar, deptoActivo){
+// Un día sin horario asignado NO significa que el empleado esté libre ese
+// día — puede ser que todavía nadie le asignó lugar/turno. La única fuente
+// real de "día libre"/"vacaciones" es el módulo Días Libres y Vacaciones
+// (registros de horas_extra: con TIPO_DIA aprobado), igual que usa
+// calcularResumenQuincena — acá se reutiliza ese mismo criterio para no
+// marcar como libre un día que en realidad solo está sin programar.
+function etiquetaAusenciaHorario(registro){
+  if (!registro || registro.ESTADO !== "aprobada") return null;
+  if (registro.TIPO_DIA === "vacaciones") return "Vacaciones";
+  if (registro.TIPO_DIA === "dia_libre" || registro.TIPO_DIA === "libre") return "Día libre";
+  return null;
+}
+
+function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, semanaDesdeISO, puedeGestionar, deptoActivo, ausenciaPorClave){
   const dias = [];
   for (let i = 0; i < 7; i++){
     const d = new Date(semanaDesdeISO + "T00:00:00");
@@ -20292,11 +20302,11 @@ function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, a
       : `<div style="font-size:11px; color:var(--ink-soft); margin-bottom:8px;">Por cada día se elige primero el <b>lugar de trabajo</b> y después el <b>turno</b> — los dos son obligatorios juntos.</div>`}
     ${vistaPorLugar
       ? renderGrillaHorarioPorLugar(lugares, horarios, asignadosPorClave, empleadosOrdenados, dias, deptoActivo)
-      : renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar)}
+      : renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar, ausenciaPorClave)}
   </div></div>`;
 }
 
-function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar){
+function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, asignadosPorClave, departamentoDeEmpleado, dias, puedeGestionar, ausenciaPorClave){
   if (!empleadosOrdenados.length) return `<div class="empty-state">No hay empleados activos en este alcance.</div>`;
   return `<div style="overflow-x:auto;">
     <table style="border-collapse:collapse; font-size:11px;">
@@ -20319,9 +20329,10 @@ function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, a
               const actual = asignadosPorClave[claveAsignado] || null;
               const lugarKeyActual = actual ? actual.LUGAR_KEY : "";
               const horarioKeyActual = actual ? actual.HORARIO_KEY : "";
+              const etiquetaAusencia = ausenciaPorClave ? ausenciaPorClave[emp.key + "|" + fechaISO] : null;
               if (!puedeGestionar){
-                if (!actual){
-                  return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center; background:#000; color:#fff; font-weight:700; font-size:10.5px;">Día libre</td>`;
+                if (etiquetaAusencia){
+                  return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center; background:#000; color:#fff; font-weight:700; font-size:10.5px;">${escapeHtml(etiquetaAusencia)}</td>`;
                 }
                 const l = lugaresDelDepto.find(x => x.key === lugarKeyActual);
                 const h = horariosDelDepto.find(x => x.key === horarioKeyActual);
@@ -20331,8 +20342,8 @@ function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, a
               if (faltaCatalogo){
                 return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center; font-size:9.5px; color:var(--ink-soft);">Faltan ${!lugaresDelDepto.length ? "lugares" : "turnos"}</td>`;
               }
-              return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;${!actual ? " background:#000;" : ""}">
-                ${!actual ? `<div style="color:#fff; font-weight:700; font-size:9.5px; margin-bottom:2px;">Día libre</div>` : ""}
+              return `<td style="padding:2px 4px; border:1px solid var(--paper-line); text-align:center;${etiquetaAusencia ? " background:#000;" : ""}">
+                ${etiquetaAusencia ? `<div style="color:#fff; font-weight:700; font-size:9.5px; margin-bottom:2px;">${escapeHtml(etiquetaAusencia)}</div>` : ""}
                 <select id="lugar-asignado-${emp.key}-${fechaISO}" style="font-size:10px; width:180px; max-width:none; display:block; margin:0 auto 2px;" onchange="guardarHorarioAsignado('${emp.key}', '${fechaISO}')">
                   <option value="">Lugar…</option>
                   ${lugaresDelDepto.map(l => `<option value="${l.key}"${l.key===lugarKeyActual?" selected":""}>${escapeHtml(l.NOMBRE)}</option>`).join("")}
@@ -20420,7 +20431,12 @@ function renderGrillaHorarioPorLugar(lugares, horarios, asignadosPorClave, emple
 // información" (construirHtmlMiInformacion), tanto cuando el empleado mira
 // la suya propia como cuando jefatura/gerencia/master consulta la de otra
 // persona desde ahí. `asignadosPropios` ya viene filtrado a este empleado.
-function renderSeccionMiHorarioSemana(asignadosPropios, horarios, lugares, semanaDesdeISO){
+// `registrosAusenciaPropios` son sus registros de horas_extra: (ya
+// filtrados a este empleado, ver llamador) — un día sin horario asignado
+// solo se marca "Día libre"/"Vacaciones" si hay un registro aprobado real de
+// Días Libres y Vacaciones para esa fecha, nunca por simple ausencia de
+// asignación (ver etiquetaAusenciaHorario).
+function renderSeccionMiHorarioSemana(asignadosPropios, horarios, lugares, semanaDesdeISO, registrosAusenciaPropios){
   const horariosPorKey = {}; horarios.forEach(h => { horariosPorKey[h.key] = h; });
   const lugaresPorKey = {}; lugares.forEach(l => { lugaresPorKey[l.key] = l; });
   const asignadosPorFecha = {};
@@ -20428,6 +20444,11 @@ function renderSeccionMiHorarioSemana(asignadosPropios, horarios, lugares, seman
     if (!a.LUGAR_KEY || !a.HORARIO_KEY) return;
     const fecha = a.key.slice(a.key.lastIndexOf(":") + 1);
     asignadosPorFecha[fecha] = a;
+  });
+  const ausenciaPorFecha = {};
+  (registrosAusenciaPropios || []).forEach(r => {
+    const etiqueta = etiquetaAusenciaHorario(r);
+    if (etiqueta && r.FECHA) ausenciaPorFecha[r.FECHA] = etiqueta;
   });
 
   const dias = [];
@@ -20438,11 +20459,12 @@ function renderSeccionMiHorarioSemana(asignadosPropios, horarios, lugares, seman
     const a = asignadosPorFecha[fechaISO];
     const lugar = a ? lugaresPorKey[a.LUGAR_KEY] : null;
     const turno = a ? horariosPorKey[a.HORARIO_KEY] : null;
+    const etiquetaAusencia = ausenciaPorFecha[fechaISO] || null;
     dias.push({
       fechaISO,
       etiquetaDia: DIA_SEMANA_CORTO_HORARIOS[d.getDay()],
-      texto: (lugar && turno) ? `${lugar.NOMBRE} — ${textoHorarioTurno12(turno)}` : "Día libre",
-      libre: !(lugar && turno),
+      texto: etiquetaAusencia || ((lugar && turno) ? `${lugar.NOMBRE} — ${textoHorarioTurno12(turno)}` : "Sin asignar"),
+      libre: !!etiquetaAusencia,
     });
   }
 
@@ -20472,16 +20494,25 @@ async function renderHorariosPanel(){
     const puedeAprobar = !!(window.sdgApi && window.sdgApi.puedeEditar()) && !(sesion && sesion.soloVerHorarios); // master/gerente
     const deptoJefatura = esJefatura && sesion ? (sesion.puesto || "") : null;
 
-    const [empleados, puestos, horarios, lugares, asignados] = await Promise.all([
+    const [empleados, puestos, horarios, lugares, asignados, registrosHorasExtra] = await Promise.all([
       cargarEmpleadosDB(),
       cargarPuestosDB(),
       listarHorarios(),
       listarLugaresTrabajo(),
       listarHorariosAsignados(),
+      listarRegistrosHorasExtra(),
     ]);
     const puestosPorKey = {};
     puestos.forEach(p => { puestosPorKey[p.key] = p; });
     const departamentoDeEmpleado = emp => departamentoDeEmpleadoGenerico(emp, puestosPorKey);
+
+    // empKey|fechaISO -> "Día libre"/"Vacaciones", para no confundir "sin
+    // asignar todavía" con "de verdad libre ese día" en las grillas de abajo.
+    const ausenciaPorClave = {};
+    registrosHorasExtra.forEach(r => {
+      const etiqueta = etiquetaAusenciaHorario(r);
+      if (etiqueta && r.EMPLEADO_KEY && r.FECHA) ausenciaPorClave[r.EMPLEADO_KEY + "|" + r.FECHA] = etiqueta;
+    });
 
     if (!horariosSemanaDesde) horariosSemanaDesde = isoDeFechaLocal(lunesDeLaSemana(new Date()));
 
@@ -20522,7 +20553,7 @@ async function renderHorariosPanel(){
     html += renderSeccionLugaresTrabajo(lugaresVisibles, deptoActivo, puedeGestionar, puedeGestionar);
     html += renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar, puedeGestionar);
     html += renderSeccionAsignacionRapida(empleadosVisibles, horariosVisibles, lugaresVisibles, deptoActivo, horariosSemanaDesde, puedeGestionar);
-    html += renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, horariosSemanaDesde, puedeGestionar, deptoActivo);
+    html += renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, horariosSemanaDesde, puedeGestionar, deptoActivo, ausenciaPorClave);
 
     panel.innerHTML = html;
   }catch(e){
@@ -27337,7 +27368,7 @@ async function construirHtmlMiInformacion(empKey, propiedadOverride, contenedorI
         listarHorariosAsignados(propiedadOverride),
       ]);
       const asignadosPropios = asignadosMi.filter(a => a.key.startsWith(HORARIO_ASIGNADO_PREFIX + empKey + ":"));
-      miHorarioSemanaHtml = renderSeccionMiHorarioSemana(asignadosPropios, horariosMi, lugaresMi, semanaDesdeISO);
+      miHorarioSemanaHtml = renderSeccionMiHorarioSemana(asignadosPropios, horariosMi, lugaresMi, semanaDesdeISO, registrosDeEsteEmpleado);
     }catch(e){ /* best effort — el resto se sigue mostrando igual */ }
 
     // Reloj marcador propio — solo existe para el rol "empleado" (el
