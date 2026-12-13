@@ -19372,6 +19372,20 @@ function hslStringAHexArgb(hslStr, alphaHex){
   return alphaHex + hex(r) + hex(g) + hex(b);
 }
 
+// Igual que hslStringAHexArgb, pero acepta también los colores que vienen
+// como "#rrggbb" directo (ej. COLOR_TURNO_SIN_DEFINIR) — para no tener que
+// acordarse en cada export cuál de los dos formatos puede traer un turno.
+function colorCssAHexArgb(colorStr, alphaHex){
+  alphaHex = alphaHex || "FF";
+  const s = String(colorStr || "").trim();
+  if (s.startsWith("#")){
+    const hex = s.slice(1);
+    const full = hex.length === 3 ? hex.split("").map(c => c + c).join("") : hex;
+    return alphaHex + full.toUpperCase();
+  }
+  return hslStringAHexArgb(s, alphaHex) || (alphaHex + "E3E0D6");
+}
+
 // Selector de color: una fila de pastillas clickeables (no un <select> de
 // texto, para que de verdad se vea el color al elegir) que guarda el valor
 // en un <input type="hidden"> con el mismo id de siempre — el resto del
@@ -19774,12 +19788,19 @@ async function exportarHorarioSemana(){
   if (typeof ExcelJS === "undefined"){ statusMsg("No se pudo cargar el generador de Excel.", false); return; }
   if (!empleadosVisibles || !empleadosVisibles.length){ statusMsg("No hay empleados para exportar.", false); return; }
   try{
-    const [horarios, lugares, asignados] = await Promise.all([
-      listarHorarios(), listarLugaresTrabajo(), listarHorariosAsignados(),
+    const [horarios, lugares, asignados, registrosHorasExtra] = await Promise.all([
+      listarHorarios(), listarLugaresTrabajo(), listarHorariosAsignados(), listarRegistrosHorasExtra(),
     ]);
     const horariosPorKey = {}; horarios.forEach(h => { horariosPorKey[h.key] = h; });
     const lugaresPorKey = {}; lugares.forEach(l => { lugaresPorKey[l.key] = l; });
     const asignadosPorClave = {}; asignados.forEach(a => { if (a.LUGAR_KEY && a.HORARIO_KEY) asignadosPorClave[a.key] = a; });
+    // Mismo criterio que renderHorariosPanel: un día sin horario asignado no
+    // es lo mismo que un día libre/vacaciones real (ver etiquetaAusenciaHorario).
+    const ausenciaPorClave = {};
+    registrosHorasExtra.forEach(r => {
+      const etiqueta = etiquetaAusenciaHorario(r);
+      if (etiqueta && r.EMPLEADO_KEY && r.FECHA) ausenciaPorClave[r.EMPLEADO_KEY + "|" + r.FECHA] = etiqueta;
+    });
 
     const dias = [];
     for (let i = 0; i < 7; i++){
@@ -19814,10 +19835,20 @@ async function exportarHorarioSemana(){
         const a = asignadosPorClave[`${HORARIO_ASIGNADO_PREFIX}${emp.key}:${fechaISO}`];
         const lugar = a ? lugaresPorKey[a.LUGAR_KEY] : null;
         const turno = a ? horariosPorKey[a.HORARIO_KEY] : null;
+        const etiquetaAusencia = ausenciaPorClave[emp.key + "|" + fechaISO];
         const cell = ws.getRow(fila).getCell(i + 2);
-        cell.value = (lugar && turno) ? `${lugar.NOMBRE} — ${textoHorarioTurno12(turno)}` : "";
         cell.border = bordeCelda;
-        cell.alignment = { horizontal:"center", wrapText:true };
+        cell.alignment = { horizontal:"center", wrapText:true, vertical:"middle" };
+        if (etiquetaAusencia){
+          cell.value = etiquetaAusencia;
+          cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb:NEGRO} };
+          cell.font = { color:{argb:BLANCO}, bold:true };
+        } else if (lugar && turno){
+          cell.value = `${lugar.NOMBRE}\n${textoHorarioTurno12(turno)}`;
+          cell.fill = { type:"pattern", pattern:"solid", fgColor:{argb: colorCssAHexArgb(turno.COLOR || COLOR_TURNO_SIN_DEFINIR)} };
+        } else {
+          cell.value = "";
+        }
       });
       fila++;
     });
