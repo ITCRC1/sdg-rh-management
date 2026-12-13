@@ -29020,13 +29020,16 @@ async function buscarEnTodoElHistorial(){
   if (!termino){ resultado.innerHTML = `<div class="empty-state">Escribe un texto para buscar.</div>`; return; }
   resultado.innerHTML = `<div class="empty-state">Revisando actividad reciente…</div>`;
   try{
-    const r = await window.sdgApi.historial(null, 500);
+    // Filtrado por prefijo DESDE el servidor (ver /api/historial en
+    // rutas-datos.js) — sin esto, "los últimos 500 movimientos de la
+    // propiedad" los llena el sincronizador automático del reloj marcador
+    // (horas_extra: cada pocos minutos, de cualquier empleado) y un cambio de
+    // ficha de hace apenas horas queda totalmente fuera de la ventana.
+    const r = await window.sdgApi.historial(null, 500, null, CATALOGS.empleados.prefix);
     const actividad = (r && r.actividad) || [];
-    const clavesEmpleado = Array.from(new Set(actividad
-      .map(a => a.clave)
-      .filter(c => c && c.startsWith(CATALOGS.empleados.prefix))));
+    const clavesEmpleado = Array.from(new Set(actividad.map(a => a.clave).filter(Boolean)));
     if (!clavesEmpleado.length){
-      resultado.innerHTML = `<div class="empty-state">No hay actividad reciente de expedientes de empleado en los últimos 500 movimientos de esta propiedad.</div>`;
+      resultado.innerHTML = `<div class="empty-state">No hay actividad reciente de expedientes de empleado en los últimos 500 movimientos de ese tipo en esta propiedad.</div>`;
       return;
     }
     const porClave = await Promise.all(clavesEmpleado.map(async clave => {

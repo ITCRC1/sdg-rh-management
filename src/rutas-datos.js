@@ -1042,6 +1042,13 @@ historial.get("/", async (req, res, next) => {
     // que de verdad importa para encontrarla (ver "🗑️ Ver documentos
     // eliminados" en Archivo, vscode_project/app.js).
     const accion = ACCIONES_HISTORIAL_VALIDAS.has(req.query.accion) ? req.query.accion : null;
+    // Igual que "accion": sin esto, "últimas 500 acciones de la propiedad"
+    // las llena el sincronizador automático del reloj marcador (escribe
+    // horas_extra: cada pocos minutos, para cualquier empleado) y un cambio
+    // de ficha (cat_empleado:) de hace apenas unas horas puede quedar
+    // completamente fuera de esas 500 — ver "🔎 Buscar en todo el historial"
+    // en vscode_project/app.js, que depende de este filtro para ser útil.
+    const prefijo = typeof req.query.prefijo === "string" && req.query.prefijo ? req.query.prefijo : null;
     if (!propiedad) return res.status(400).json({ error: "Sin propiedad asignada." });
 
     // actor_email queda grabado tal cual inició sesión quien hizo el cambio
@@ -1062,16 +1069,21 @@ historial.get("/", async (req, res, next) => {
       return res.json({ clave, versiones: rows });
     }
 
-    // Sin clave: actividad reciente de toda la propiedad (o solo una acción
-    // puntual, ver accion arriba).
+    // Sin clave: actividad reciente de toda la propiedad (o acotada por
+    // acción y/o prefijo de clave puntual, ver accion/prefijo arriba).
+    const condiciones = ["h.propiedad_id = $1"];
+    const params = [propiedad];
+    if (accion) { params.push(accion); condiciones.push(`h.accion = $${params.length}`); }
+    if (prefijo) { params.push(prefijo + "%"); condiciones.push(`h.clave LIKE $${params.length}`); }
+    params.push(limite);
     const { rows } = await query(
       `SELECT h.clave, h.version, h.accion, h.actor_email, u.nombre AS actor_nombre, h.creado_en
          FROM documentos_historial h
          LEFT JOIN usuarios u ON lower(u.email) = lower(h.actor_email)
-        WHERE h.propiedad_id = $1 ${accion ? "AND h.accion = $3" : ""}
+        WHERE ${condiciones.join(" AND ")}
         ORDER BY h.id DESC
-        LIMIT $2`,
-      accion ? [propiedad, limite, accion] : [propiedad, limite]
+        LIMIT $${params.length}`,
+      params
     );
     res.json({ actividad: rows });
   } catch (e) {
