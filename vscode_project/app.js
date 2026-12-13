@@ -28758,6 +28758,7 @@ async function renderArchivoList(){
     const buscadorHtml = `<div class="catalog-toolbar" style="margin-bottom:10px;">
       <button class="btn" onclick="abrirModalEliminadosRecientes()">🗑️ Ver documentos eliminados</button>
       <button class="btn" onclick="abrirModalInvestigarClave()">🔍 Investigar un expediente (ej. no aparece en ningún lado)</button>
+      <button class="btn" onclick="abrirModalBuscarHistorialTexto()">🔎 Buscar en todo el historial (cédula, nombre…)</button>
     </div>
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
       <div class="field" style="flex:1 1 260px; margin-bottom:0;">
@@ -28986,6 +28987,87 @@ async function recuperarVersionHistorialComoEmpleado(claveOriginal, version){
     await window.storage.set(nuevaClave, JSON.stringify(val));
     statusMsg(`Recuperado como expediente nuevo ("${nombre}") — buscalo en Empleados y corregí/archivá según corresponda.`, true);
   }catch(e){ statusMsg("No se pudo recuperar: " + e.message, false); }
+}
+
+// Como "Investigar un expediente", pero sin tener que adivinar la clave
+// interna exacta: repasa la actividad reciente de TODA la propiedad (últimos
+// 500 movimientos, igual que "Ver documentos eliminados"), saca las claves de
+// empleado distintas que aparecen ahí, trae el historial completo de cada una
+// y busca un texto suelto (cédula, nombre, número de empleado) dentro de todo
+// lo que se haya guardado alguna vez — sirve para el caso de una ficha cuya
+// clave interna no tiene ninguna relación obvia con el nombre de la persona
+// (ej. se creó con un slug corto o genérico en vez del nombre completo).
+function abrirModalBuscarHistorialTexto(){
+  const body = document.getElementById("modal-incompletos-body");
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "🔎 Buscar en todo el historial";
+  body.innerHTML = `
+    <div style="font-size:12px; color:var(--ink-soft); margin-bottom:8px;">
+      Busca un texto (cédula, nombre, número de empleado) dentro de todo lo que se haya guardado alguna vez en cualquier expediente de empleado — útil cuando no se sabe bajo qué clave interna quedó algo. Revisa los expedientes con actividad en los últimos 500 movimientos de esta propiedad.
+    </div>
+    <div class="field" style="display:flex; gap:6px;">
+      <input type="text" id="buscar-historial-texto" placeholder="Ej. 6-0413-0027" style="flex:1;" onkeydown="if(event.key==='Enter') buscarEnTodoElHistorial();">
+      <button class="btn primary" onclick="buscarEnTodoElHistorial()">Buscar</button>
+    </div>
+    <div id="buscar-historial-resultado" style="margin-top:10px;"></div>`;
+  document.getElementById("modal-incompletos").classList.add("open");
+  document.getElementById("buscar-historial-texto").focus();
+}
+
+async function buscarEnTodoElHistorial(){
+  const input = document.getElementById("buscar-historial-texto");
+  const termino = (input && input.value || "").trim().toLowerCase();
+  const resultado = document.getElementById("buscar-historial-resultado");
+  if (!termino){ resultado.innerHTML = `<div class="empty-state">Escribe un texto para buscar.</div>`; return; }
+  resultado.innerHTML = `<div class="empty-state">Revisando actividad reciente…</div>`;
+  try{
+    const r = await window.sdgApi.historial(null, 500);
+    const actividad = (r && r.actividad) || [];
+    const clavesEmpleado = Array.from(new Set(actividad
+      .map(a => a.clave)
+      .filter(c => c && c.startsWith(CATALOGS.empleados.prefix))));
+    if (!clavesEmpleado.length){
+      resultado.innerHTML = `<div class="empty-state">No hay actividad reciente de expedientes de empleado en los últimos 500 movimientos de esta propiedad.</div>`;
+      return;
+    }
+    const porClave = await Promise.all(clavesEmpleado.map(async clave => {
+      try{
+        const rr = await window.sdgApi.historial(clave, 500);
+        return { clave, versiones: (rr && rr.versiones) || [] };
+      }catch(e){ return { clave, versiones: [] }; }
+    }));
+    const coincidencias = [];
+    porClave.forEach(({ clave, versiones }) => {
+      versiones.forEach(v => {
+        const texto = (v.valor || "").toLowerCase();
+        if (texto.includes(termino)) coincidencias.push({ clave, v });
+      });
+    });
+    if (!coincidencias.length){
+      resultado.innerHTML = `<div class="empty-state">No se encontró "${escapeHtml(input.value.trim())}" en ningún expediente con actividad en los últimos 500 movimientos de esta propiedad. Si el cambio fue hace más tiempo, puede haber quedado fuera de esa ventana.</div>`;
+      return;
+    }
+    coincidencias.sort((a,b) => (b.v.creado_en||"").localeCompare(a.v.creado_en||""));
+    resultado.innerHTML = `<div style="font-size:11.5px; color:var(--ink-soft); margin-bottom:8px;">${coincidencias.length} versión(es) encontrada(s).</div>` +
+      coincidencias.map(({ clave, v }) => {
+        let resumen = "(sin contenido legible)";
+        try{
+          const val = JSON.parse(v.valor);
+          resumen = [nombreCompletoEmpleado(val), val.IDENTIFICACION_EMP, val.NUMERO_EMPLEADO ? "№ " + val.NUMERO_EMPLEADO : "", val.DEPARTAMENTO_EMP, val.ARCHIVADO ? "🗄️ archivado" : ""].filter(Boolean).join(" · ");
+        }catch(e){ /* texto plano u otro formato */ }
+        const quien = v.actor_nombre || (v.actor_email || "").split("@")[0] || "—";
+        const cuando = v.creado_en ? new Date(v.creado_en).toLocaleString("es-CR") : "—";
+        const accionLabel = { crear: "🆕 Creado", actualizar: "✏️ Actualizado", eliminar: "🗑️ Eliminado", restaurar: "♻️ Restaurado" }[v.accion] || v.accion || "—";
+        return `<div class="catalog-item">
+          <div class="row1"><div class="info">
+            <div class="name">v${v.version} — ${escapeHtml(accionLabel)} · <code>${escapeHtml(clave)}</code></div>
+            <div class="meta">${escapeHtml(resumen)}</div>
+            <div class="meta">${escapeHtml(quien)} · ${escapeHtml(cuando)}</div>
+          </div>
+          <div class="actions"><button onclick="recuperarVersionHistorialComoEmpleado('${clave.replace(/'/g,"\\'")}', ${v.version})">♻️ Recuperar esta versión</button></div>
+          </div>
+        </div>`;
+      }).join("");
+  }catch(e){ resultado.innerHTML = `<div class="empty-state">No se pudo buscar: ${escapeHtml(e.message || "")}</div>`; }
 }
 
 async function descargarContrato(key){
