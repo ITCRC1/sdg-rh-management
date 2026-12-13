@@ -16029,20 +16029,27 @@ async function renderInicio(){
   }
 }
 
-function statusMsg(txt, ok, undoFn){
+// persistente: a pedido del usuario, los errores de Días Libres y
+// Vacaciones (ver llamadas con persistente=true en ese módulo) no se
+// borran solos — antes un error se desvanecía en 3-8s aunque nadie lo
+// hubiera leído ni corregido nada, y se perdía el rastro de que algo
+// había fallado. Con persistente=true el mensaje y el toast se quedan
+// hasta que la persona lo cierra a mano (✕) o hasta el próximo statusMsg.
+function statusMsg(txt, ok, undoFn, persistente){
   const el = document.getElementById("status-msg");
   el.textContent = txt;
   el.style.color = ok === false ? "#B3261E" : "#2E7D5B";
-  setTimeout(()=>{ if (el.textContent === txt) el.textContent = ""; }, 3500);
-  showToast(txt, ok, undoFn);
+  if (!persistente) setTimeout(()=>{ if (el.textContent === txt) el.textContent = ""; }, 3500);
+  showToast(txt, ok, undoFn, null, persistente);
 }
 
 let toastTimer = null;
-function showToast(txt, ok, actionFn, actionLabel){
+function showToast(txt, ok, actionFn, actionLabel, persistente){
   const toast = document.getElementById("toast");
   if (!toast) return;
   const label = actionLabel || "Deshacer";
-  toast.innerHTML = escapeHtml(txt) + (actionFn ? `<span class="toast-undo" id="toast-undo-btn">${escapeHtml(label)}</span>` : "");
+  const cerrarBtn = persistente ? `<span class="toast-undo" id="toast-cerrar-btn" style="margin-left:8px;">✕ Cerrar</span>` : "";
+  toast.innerHTML = escapeHtml(txt) + (actionFn ? `<span class="toast-undo" id="toast-undo-btn">${escapeHtml(label)}</span>` : "") + cerrarBtn;
   toast.className = "toast show" + (ok === false ? " toast-error" : "");
   if (actionFn){
     document.getElementById("toast-undo-btn").onclick = function(){
@@ -16050,8 +16057,12 @@ function showToast(txt, ok, actionFn, actionLabel){
       toast.classList.remove("show");
     };
   }
+  if (persistente){
+    const cerrar = document.getElementById("toast-cerrar-btn");
+    if (cerrar) cerrar.onclick = function(){ toast.classList.remove("show"); };
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.classList.remove("show"); }, actionFn ? 8000 : 3000);
+  if (!persistente) toastTimer = setTimeout(() => { toast.classList.remove("show"); }, actionFn ? 8000 : 3000);
 }
 
 let contractsSearchTerm = "";
@@ -22572,12 +22583,12 @@ async function confirmarAjusteVacacionesModal(){
   if (!ctx) return;
   let dias, motivoBase = "";
   if (ctx.modo === "fechas"){
-    if (!ctx.desde || !ctx.hasta || ctx.hasta < ctx.desde){ statusMsg("Elige una fecha de inicio y una de fin válidas.", false); return; }
+    if (!ctx.desde || !ctx.hasta || ctx.hasta < ctx.desde){ statusMsg("Elige una fecha de inicio y una de fin válidas.", false, null, true); return; }
     dias = diasEntreFechasISO(ctx.desde, ctx.hasta) * ctx.signo;
     motivoBase = `Del ${fmtFecha(ctx.desde + "T00:00:00")} al ${fmtFecha(ctx.hasta + "T00:00:00")}`;
   } else {
     const n = parseFloat(String(ctx.diasManual).replace(",", "."));
-    if (isNaN(n) || n <= 0){ statusMsg("Escribe una cantidad de días válida.", false); return; }
+    if (isNaN(n) || n <= 0){ statusMsg("Escribe una cantidad de días válida.", false, null, true); return; }
     dias = n * ctx.signo;
   }
   const motivo = [motivoBase, ctx.motivo.trim()].filter(Boolean).join(" — ");
@@ -22587,7 +22598,7 @@ async function confirmarAjusteVacacionesModal(){
     statusMsg(`Ajuste aplicado: ${dias > 0 ? "+" : ""}${dias} día(s) para ${nombreEmp}.`);
     cerrarModalAjusteVacaciones();
     renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo aplicar el ajuste: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo aplicar el ajuste: " + e.message, false, null, true); }
 }
 
 function diasEntreFechasISO(desde, hasta){
@@ -22924,7 +22935,7 @@ async function confirmarDocumentoSolicitud(key){
   try{
     const r = await window.storage.get(key, false);
     const s = r && r.value ? JSON.parse(r.value) : null;
-    if (!s || !s.DOCUMENTO_ID){ statusMsg("Esta solicitud no tiene ningún documento generado todavía.", false); return; }
+    if (!s || !s.DOCUMENTO_ID){ statusMsg("Esta solicitud no tiene ningún documento generado todavía.", false, null, true); return; }
     s.DOCUMENTO_CONFIRMADO = true;
     s.DOCUMENTO_CONFIRMADO_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
     s.DOCUMENTO_CONFIRMADO_EN = new Date().toISOString();
@@ -22935,7 +22946,7 @@ async function confirmarDocumentoSolicitud(key){
     // (Perfil → Todos los documentos, ver renderSeccionDocumentosEmpleado) —
     // si esa es la pantalla abierta ahora mismo, se refresca igual.
     if (typeof perfilActualKey !== "undefined" && perfilActualKey === s.EMPLEADO_KEY && typeof renderPerfilEmpleado === "function") renderPerfilEmpleado();
-  }catch(e){ statusMsg("No se pudo confirmar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo confirmar: " + e.message, false, null, true); }
 }
 
 // Asignación directa — exclusiva de gerencia/master. A diferencia de una
@@ -23032,9 +23043,9 @@ async function aprobarSolicitudAusencia(key){
     if (diasBloqueados.length){
       msg += ` ⚠️ ${diasBloqueados.length} día(s) no se pudieron registrar en Horas Extra — ${diasBloqueados.join(" ")} Usá "🔧 Reparar días" en esta solicitud para reintentarlo.`;
     }
-    statusMsg(msg, diasBloqueados.length === 0);
+    statusMsg(msg, diasBloqueados.length === 0, null, diasBloqueados.length > 0);
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo aprobar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo aprobar: " + e.message, false, null, true); }
 }
 
 async function rechazarSolicitudAusencia(key){
@@ -23051,7 +23062,7 @@ async function rechazarSolicitudAusencia(key){
     await window.storage.set(key, JSON.stringify(v), false);
     statusMsg("Solicitud rechazada.");
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo rechazar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo rechazar: " + e.message, false, null, true); }
 }
 
 async function cancelarSolicitudAusencia(key){
@@ -23060,7 +23071,7 @@ async function cancelarSolicitudAusencia(key){
     await window.storage.delete(key, false);
     statusMsg("Solicitud cancelada.");
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo cancelar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo cancelar: " + e.message, false, null, true); }
 }
 
 // ---------- Días Libres y Vacaciones: cumpleaños, coincidencias, UI ----------
@@ -23144,7 +23155,7 @@ function renderModalOtorgarCumpleanos(){
 async function confirmarOtorgarCumpleanos(){
   const ctx = otorgarCumpleanosCtx;
   if (!ctx) return;
-  if (!ctx.fecha){ statusMsg("Elige una fecha.", false); return; }
+  if (!ctx.fecha){ statusMsg("Elige una fecha.", false, null, true); return; }
   const empKey = ctx.empKey, fecha = ctx.fecha, anioACorregir = ctx.anioACorregir;
   cerrarModalOtorgarCumpleanos();
   if (anioACorregir){
@@ -23174,7 +23185,7 @@ async function otorgarDiaCumpleanos(empKey, fechaISO){
       renderPerfilEmpleado();
     }
     return true;
-  }catch(e){ statusMsg("No se pudo otorgar: " + e.message, false); return false; }
+  }catch(e){ statusMsg("No se pudo otorgar: " + e.message, false, null, true); return false; }
 }
 
 // Corrige la fecha de un cumpleaños YA otorgado ese año: borra el día viejo
@@ -23185,7 +23196,7 @@ async function corregirFechaCumpleanos(empKey, anio, fechaNuevaISO){
   try{
     const todosLosRegistros = await listarRegistrosHorasExtra();
     const diaViejo = todosLosRegistros.find(r => r.EMPLEADO_KEY === empKey && r.ORIGEN === "cumpleanos_otorgado" && r.TIPO_DIA === "cumpleanos" && r.FECHA && r.FECHA.slice(0,4) === String(anio));
-    if (diaViejo && diaViejo.FECHA === fechaNuevaISO){ statusMsg("Esa ya es la fecha otorgada.", false); return; }
+    if (diaViejo && diaViejo.FECHA === fechaNuevaISO){ statusMsg("Esa ya es la fecha otorgada.", false, null, true); return; }
     if (diaViejo) await window.storage.delete(diaViejo.key, false);
 
     const fullKey = CATALOGS.empleados.prefix + empKey;
@@ -23201,7 +23212,7 @@ async function corregirFechaCumpleanos(empKey, anio, fechaNuevaISO){
       await agregarBitacora(empKey, `Fecha del día de cumpleaños ${anio} corregida: ${diaViejo ? fmtFechaSimple(diaViejo.FECHA) : "—"} → ${fmtFechaSimple(fechaNuevaISO)}.`);
       statusMsg("Fecha de cumpleaños corregida.", true);
     }
-  }catch(e){ statusMsg("No se pudo corregir: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo corregir: " + e.message, false, null, true); }
 }
 
 // "Otorgar día" no tenía forma de deshacerse: una vez marcado
@@ -23218,7 +23229,7 @@ async function quitarDiaCumpleanos(empKey, anio){
     const fullKey = CATALOGS.empleados.prefix + empKey;
     const res = await window.storage.get(fullKey, false);
     const emp = res && res.value ? JSON.parse(res.value) : null;
-    if (!emp){ statusMsg("Ese empleado ya no existe.", false); return; }
+    if (!emp){ statusMsg("Ese empleado ya no existe.", false, null, true); return; }
 
     const todosLosRegistros = await listarRegistrosHorasExtra();
     const diaOtorgado = todosLosRegistros.find(r => r.EMPLEADO_KEY === empKey && r.ORIGEN === "cumpleanos_otorgado" && r.TIPO_DIA === "cumpleanos" && r.FECHA && r.FECHA.slice(0,4) === String(anio));
@@ -23235,7 +23246,7 @@ async function quitarDiaCumpleanos(empKey, anio){
     if (typeof perfilActualKey !== "undefined" && perfilActualKey === empKey && typeof renderPerfilEmpleado === "function"){
       renderPerfilEmpleado();
     }
-  }catch(e){ statusMsg("No se pudo quitar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo quitar: " + e.message, false, null, true); }
 }
 
 let diasLibresFiltroDepto = "todos";
@@ -23538,7 +23549,7 @@ function renderFormularioSolicitud(empleadosDisponibles){
       <input type="text" placeholder="🔎 Buscar…" oninput="filtrarSelectEmpleados(this, 'solicitud-ausencia-empleado')" style="margin-bottom:3px;">
       <select id="solicitud-ausencia-empleado">
         <option value="">— Elegí —</option>
-        ${ordenados.map(e => `<option value="${e.key}">${escapeHtml(nombreCompletoEmpleado(e) || e.key)}</option>`).join("")}
+        ${ordenados.map(e => `<option value="${e.key}">${escapeHtml(nombreCompletoEmpleado(e) || e.key)}${e.IDENTIFICACION_EMP ? " — " + escapeHtml(e.IDENTIFICACION_EMP) : ""}${e.DEPARTAMENTO_EMP ? " (" + escapeHtml(e.DEPARTAMENTO_EMP) + ")" : ""}</option>`).join("")}
       </select>
     </label>
     ${[0, 1, 2].map(filaHtml).join("")}
@@ -23589,7 +23600,7 @@ async function confirmarCrearSolicitudAusencia(){
   // formulario, con su status inline, por uno nuevo y vacío).
   let resumen = ok ? `${ok} de ${filas.length} solicitud(es) creada(s) — pendiente(s) de aprobación.` : "No se pudo crear ninguna solicitud.";
   if (errores.length) resumen += " " + errores.join(" ");
-  statusMsg(resumen, errores.length === 0);
+  statusMsg(resumen, errores.length === 0, null, errores.length > 0);
   if (ok) renderDiasLibresVacacionesPanel();
   else if (status) status.innerHTML = `<span style="color:#b23b3b;">${errores.map(escapeHtml).join("<br>")}</span>`;
 }
@@ -23644,7 +23655,7 @@ function renderFormularioAsignacionDirecta(empleadosDisponibles){
         <input type="text" placeholder="🔎 Buscar…" oninput="filtrarSelectEmpleados(this, 'asignacion-directa-empleado')" style="margin-bottom:3px;">
         <select id="asignacion-directa-empleado" onchange="actualizarDisponibilidadAsignacionDirecta()">
           <option value="">— Elegí —</option>
-          ${ordenados.map(e => `<option value="${e.key}">${escapeHtml(nombreCompletoEmpleado(e) || e.key)}</option>`).join("")}
+          ${ordenados.map(e => `<option value="${e.key}">${escapeHtml(nombreCompletoEmpleado(e) || e.key)}${e.IDENTIFICACION_EMP ? " — " + escapeHtml(e.IDENTIFICACION_EMP) : ""}${e.DEPARTAMENTO_EMP ? " (" + escapeHtml(e.DEPARTAMENTO_EMP) + ")" : ""}</option>`).join("")}
         </select>
       </label>
       <label style="font-size:11.5px; color:var(--ink-soft); display:flex; flex-direction:column; gap:3px;">¿Cuántos días libres tiene disponibles? — Mes a consultar
@@ -23784,7 +23795,7 @@ async function confirmarAsignacionDirecta(){
   // se perdería.
   let resumen = ok ? `${ok} de ${filas.length} asignación(es) aprobada(s).` : "No se pudo asignar ninguna.";
   if (errores.length) resumen += " " + errores.join(" ");
-  statusMsg(resumen, errores.length === 0);
+  statusMsg(resumen, errores.length === 0, null, errores.length > 0);
   if (ok) renderDiasLibresVacacionesPanel();
   else if (status) status.innerHTML = `<span style="color:#b23b3b;">${errores.map(escapeHtml).join("<br>")}</span>`;
 }
@@ -23836,8 +23847,8 @@ async function repararDiasDeSolicitud(key){
   try{
     const res = await window.storage.get(key, false);
     const s = res && res.value ? JSON.parse(res.value) : null;
-    if (!s){ statusMsg("Esa solicitud ya no existe.", false); return; }
-    if (s.ESTADO !== "aprobada"){ statusMsg("Esa solicitud no está aprobada — no hay nada que reparar.", false); return; }
+    if (!s){ statusMsg("Esa solicitud ya no existe.", false, null, true); return; }
+    if (s.ESTADO !== "aprobada"){ statusMsg("Esa solicitud no está aprobada — no hay nada que reparar.", false, null, true); return; }
 
     const cursor = new Date(s.FECHA_INICIO + "T00:00:00");
     const fin = new Date(s.FECHA_FIN + "T00:00:00");
@@ -23851,7 +23862,7 @@ async function repararDiasDeSolicitud(key){
     }
     statusMsg(`${creados} día(s) creado(s).${bloqueados.length ? ` ${bloqueados.length} día(s) ya tenían algo guardado y no se tocaron — ${bloqueados.join(" ")} (revisá si hay otra solicitud pisando las mismas fechas).` : ""}`, true);
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo reparar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo reparar: " + e.message, false, null, true); }
 }
 
 // Igual que repararDiasDeSolicitud pero para TODAS las solicitudes aprobadas
@@ -23886,7 +23897,7 @@ async function repararTodosLosDias(){
     }
     statusMsg(`Listo. ${aprobadas.length} solicitud(es) revisada(s) — ${totalCreados} día(s) creado(s) en ${solicitudesConCreados} solicitud(es).${totalBloqueados ? ` ${totalBloqueados} día(s) en ${solicitudesConBloqueos} solicitud(es) ya tenían algo guardado y no se tocaron — usá "🔧 Reparar días" en cada una para ver el detalle.` : ""}`, true);
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo reparar todo: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo reparar todo: " + e.message, false, null, true); }
 }
 
 // Un día de Horas Extra creado a partir de una solicitud ("solicitud_ausencia",
@@ -23940,7 +23951,7 @@ async function eliminarDiasHuerfanosDeEmpleado(empKey){
     await agregarBitacora(empKey, `${huerfanos.length} día(s) huérfano(s) de Horas Extra eliminados (ya no correspondían a ninguna solicitud vigente): ${huerfanos.map(h => fmtFechaSimple(h.FECHA)).join(", ")}.`);
     statusMsg(`${huerfanos.length} día(s) huérfano(s) eliminado(s).`, true);
     renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo eliminar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo eliminar: " + e.message, false, null, true); }
 }
 
 // Vacaciones/días libres/días de viaje YA OTORGADOS (aprobados) — antes, una
@@ -24082,6 +24093,12 @@ async function abrirModalCorregirSolicitud(key){
     const empRes = await window.storage.get(CATALOGS.empleados.prefix + s.EMPLEADO_KEY, false);
     const emp = empRes && empRes.value ? JSON.parse(empRes.value) : null;
     const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO, emoji: "" };
+    const keyEsc = key.replace(/'/g,"\\'");
+    // Lista para "Pasar a otro empleado" — pensado para el caso real de un
+    // día libre/vacación cargado bajo el empleado equivocado (ej. dos
+    // personas con el mismo nombre de pila) — ver reasignarSolicitudOtorgada.
+    const todosLosEmpleados = await cargarEmpleadosDB();
+    const otrosEmpleados = todosLosEmpleados.filter(e => !e.ARCHIVADO && e.key !== s.EMPLEADO_KEY).sort(compararPorApellido);
     body.innerHTML = `
       <div style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;"><b>${escapeHtml(emp ? nombreCompletoEmpleado(emp) : s.EMPLEADO_KEY)}</b> — ${tipoInfo.emoji} ${escapeHtml(tipoInfo.label)}. Actualmente: ${fmtFechaSimple(s.FECHA_INICIO)} al ${fmtFechaSimple(s.FECHA_FIN)} (${s.DIAS} día(s)).</div>
       <div class="field">
@@ -24104,9 +24121,119 @@ async function abrirModalCorregirSolicitud(key){
       <div id="corregir-solicitud-status" style="font-size:12px; color:#B3261E; margin:6px 0;"></div>
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
         <button class="btn primary" onclick="guardarCorreccionSolicitud()">💾 Guardar corrección</button>
-        <button class="del" onclick="eliminarSolicitudOtorgada('${key.replace(/'/g,"\\'")}').then(cerrarModalIncompletos)">🗑️ Eliminar</button>
+        <button class="del" onclick="eliminarSolicitudOtorgada('${keyEsc}').then(cerrarModalIncompletos)">🗑️ Eliminar</button>
+      </div>
+      <div style="margin-top:14px; padding-top:10px; border-top:1px dashed var(--paper-line);">
+        <label style="font-size:11.5px; color:var(--ink-soft); display:block; margin-bottom:3px;">¿Se cargó bajo el empleado equivocado? Pasarlo a:</label>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <select id="reasignar-solicitud-empleado" style="flex:1 1 220px;">
+            <option value="">— Elegí el empleado correcto —</option>
+            ${otrosEmpleados.map(e => `<option value="${e.key}">${escapeHtml(nombreCompletoEmpleado(e) || e.key)}${e.IDENTIFICACION_EMP ? " — " + escapeHtml(e.IDENTIFICACION_EMP) : ""}${e.DEPARTAMENTO_EMP ? " (" + escapeHtml(e.DEPARTAMENTO_EMP) + ")" : ""}</option>`).join("")}
+          </select>
+          <button class="btn" onclick="reasignarSolicitudOtorgada('${keyEsc}')">↔️ Pasar</button>
+        </div>
       </div>`;
   }catch(e){ body.innerHTML = `<div class="empty-state">No se pudo cargar: ${escapeHtml(e.message||"")}</div>`; }
+}
+
+// Mueve una solicitud de vacaciones/día libre/permiso sin goce/día de viaje
+// (y los días de Horas Extra que todavía siga respaldando — mismo resguardo
+// que eliminarSolicitudOtorgada/aplicarCorreccionSolicitud: un día que alguien
+// ya reclasificó a mano a otro tipo distinto no se mueve solo) al empleado
+// que de verdad le corresponde. Pensado para el caso real de haber elegido
+// por error a otra persona con el mismo nombre de pila en el desplegable de
+// "Nueva solicitud"/"Asignar directamente" (ver nota en esos formularios).
+// La clave de la solicitud y la de cada día de Horas Extra llevan el
+// EMPLEADO_KEY incrustado (ver asignarAusenciaDirecta/crearOJustificarDiaHorasExtra),
+// así que "mover" es borrar la clave vieja y crear una nueva con el empleado
+// correcto — no alcanza con solo cambiar el campo EMPLEADO_KEY adentro.
+async function reasignarSolicitudOtorgada(key){
+  const selectEl = document.getElementById("reasignar-solicitud-empleado");
+  const nuevoEmpKey = selectEl ? selectEl.value : "";
+  if (!nuevoEmpKey){ statusMsg("Elegí a qué empleado pasarlo.", false, null, true); return; }
+  try{
+    const res = await window.storage.get(key, false);
+    const s = res && res.value ? JSON.parse(res.value) : null;
+    if (!s){ statusMsg("Esa solicitud ya no existe.", false, null, true); return; }
+    if (nuevoEmpKey === s.EMPLEADO_KEY){ statusMsg("Ya está asignado a ese empleado.", false, null, true); return; }
+
+    // Una corrección pendiente (ver solicitarCorreccionSolicitud) apunta a
+    // ESTA clave por SOLICITUD_KEY — si se mueve la solicitud a una clave
+    // nueva, esa corrección quedaría apuntando a algo que ya no existe.
+    // Más simple y seguro pedir que se resuelva esa corrección primero.
+    const correcciones = await listarCorreccionesSolicitud();
+    if (correcciones.some(c => c.SOLICITUD_KEY === key && c.ESTADO === "pendiente")){
+      statusMsg("Esta solicitud tiene una corrección pendiente de jefatura — resolvela (aprobar/rechazar) antes de pasarla a otro empleado.", false, null, true);
+      return;
+    }
+
+    const [empViejoRes, empNuevoRes] = await Promise.all([
+      window.storage.get(CATALOGS.empleados.prefix + s.EMPLEADO_KEY, false),
+      window.storage.get(CATALOGS.empleados.prefix + nuevoEmpKey, false),
+    ]);
+    const empViejo = empViejoRes && empViejoRes.value ? JSON.parse(empViejoRes.value) : null;
+    const empNuevo = empNuevoRes && empNuevoRes.value ? JSON.parse(empNuevoRes.value) : null;
+    if (!empNuevo){ statusMsg("Ese empleado ya no existe.", false, null, true); return; }
+
+    const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO };
+    const nombreViejo = empViejo ? nombreCompletoEmpleado(empViejo) : s.EMPLEADO_KEY;
+    const nombreNuevo = nombreCompletoEmpleado(empNuevo) || nuevoEmpKey;
+    if (!confirm(`¿Pasar "${tipoInfo.label}" (${fmtFechaSimple(s.FECHA_INICIO)} al ${fmtFechaSimple(s.FECHA_FIN)}) de ${nombreViejo} a ${nombreNuevo}?\n\nSe mueve la solicitud y los días de Horas Extra que todavía la respalden. Los días que alguien ya haya reclasificado aparte no se tocan, y un documento de Acción de Personal ya confirmado no se anula solo.`)) return;
+
+    const todosLosRegistros = await listarRegistrosHorasExtra();
+    const diasDeEstaSolicitud = todosLosRegistros.filter(r => r.SOLICITUD_KEY === key);
+    let noTocados = 0, movidos = 0;
+    const bloqueados = [];
+    for (const dia of diasDeEstaSolicitud){
+      if (dia.TIPO_DIA !== s.TIPO){ noTocados++; continue; }
+      const nuevaKeyDia = HORAS_EXTRA_PREFIX + nuevoEmpKey + ":" + dia.FECHA;
+      let yaExiste = null;
+      try{ const r = await window.storage.get(nuevaKeyDia, false); yaExiste = r && r.value ? JSON.parse(r.value) : null; }catch(e){ /* no existía — es lo normal */ }
+      if (yaExiste){ bloqueados.push(dia.FECHA); continue; }
+      const diaMovido = Object.assign({}, dia, { EMPLEADO_KEY: nuevoEmpKey });
+      delete diaMovido.key;
+      await window.storage.set(nuevaKeyDia, JSON.stringify(diaMovido), false);
+      await window.storage.delete(dia.key, false);
+      movidos++;
+    }
+
+    const idSolicitud = key.slice((SOLICITUD_AUSENCIA_PREFIX + s.EMPLEADO_KEY + ":").length);
+    const nuevaKeySolicitud = SOLICITUD_AUSENCIA_PREFIX + nuevoEmpKey + ":" + idSolicitud;
+    const solicitudMovida = Object.assign({}, s, { EMPLEADO_KEY: nuevoEmpKey });
+    // El documento de Acción de Personal (vacaciones/permiso sin goce) quedó
+    // armado con el nombre/cédula del empleado viejo — si todavía no se
+    // confirmó, se anula solo (igual que al corregir tipo/fechas, ver
+    // aplicarCorreccionSolicitud); si ya se confirmó, se deja intacto pero
+    // avisado como desactualizado, nunca se toca solo.
+    if (solicitudMovida.DOCUMENTO_ID && !solicitudMovida.DOCUMENTO_CONFIRMADO){
+      try{ await window.sdgApi.anularDocumento(solicitudMovida.DOCUMENTO_ID, `Solicitud reasignada de ${nombreViejo} a ${nombreNuevo} antes de confirmar el documento.`); }catch(e){ /* best effort */ }
+      solicitudMovida.DOCUMENTO_ID = null; solicitudMovida.DOCUMENTO_SHA256 = null; solicitudMovida.DOCUMENTO_DESACTUALIZADO = false;
+    } else if (solicitudMovida.DOCUMENTO_ID){
+      solicitudMovida.DOCUMENTO_DESACTUALIZADO = true;
+    }
+    delete solicitudMovida.key;
+    if (!Array.isArray(solicitudMovida.HISTORIAL_CORRECCIONES)) solicitudMovida.HISTORIAL_CORRECCIONES = [];
+    solicitudMovida.HISTORIAL_CORRECCIONES.push({
+      reasignado: true,
+      antes: { EMPLEADO_KEY: s.EMPLEADO_KEY, nombre: nombreViejo },
+      despues: { EMPLEADO_KEY: nuevoEmpKey, nombre: nombreNuevo },
+      por: (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "",
+      fecha: new Date().toISOString(),
+    });
+    await window.storage.set(nuevaKeySolicitud, JSON.stringify(solicitudMovida), false);
+    await window.storage.delete(key, false);
+
+    await agregarBitacora(s.EMPLEADO_KEY, `${tipoInfo.label} (${fmtFechaSimple(s.FECHA_INICIO)} al ${fmtFechaSimple(s.FECHA_FIN)}) pasado a ${nombreNuevo} — había quedado cargado acá por error.`);
+    await agregarBitacora(nuevoEmpKey, `${tipoInfo.label} (${fmtFechaSimple(s.FECHA_INICIO)} al ${fmtFechaSimple(s.FECHA_FIN)}) pasado aquí desde ${nombreViejo} — corrección de un error de carga.`);
+
+    corregirSolicitudPendienteKey = null;
+    cerrarModalIncompletos();
+    let msg = `Pasado a ${nombreNuevo}: ${movidos} día(s) de Horas Extra movido(s).`;
+    if (noTocados) msg += ` ${noTocados} día(s) ya procesados aparte no se tocaron.`;
+    if (bloqueados.length) msg += ` ⚠️ ${bloqueados.length} día(s) no se pudieron mover porque ${nombreNuevo} ya tenía algo guardado esas fechas (${bloqueados.join(", ")}) — revisalo a mano en Horas Extra.`;
+    statusMsg(msg, bloqueados.length === 0, null, bloqueados.length > 0);
+    if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
+  }catch(e){ statusMsg("No se pudo pasar: " + e.message, false, null, true); }
 }
 
 // Lógica central de "corregir" una solicitud ya aprobada — reconciliar los
@@ -24294,10 +24421,10 @@ async function solicitarCorreccionSolicitud(solicitudKey){
   try{
     const res = await window.storage.get(solicitudKey, false);
     const s = res && res.value ? JSON.parse(res.value) : null;
-    if (!s){ statusMsg("Esa solicitud ya no existe.", false); return; }
+    if (!s){ statusMsg("Esa solicitud ya no existe.", false, null, true); return; }
     const existentes = await listarCorreccionesSolicitud();
     if (existentes.some(c => c.SOLICITUD_KEY === solicitudKey && c.ESTADO === "pendiente")){
-      statusMsg("Ya hay una corrección pendiente para esta solicitud — esperá a que gerencia la revise.", false);
+      statusMsg("Ya hay una corrección pendiente para esta solicitud — esperá a que gerencia la revise.", false, null, true);
       return;
     }
     const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO, emoji: "" };
@@ -24330,7 +24457,7 @@ async function solicitarCorreccionSolicitud(solicitudKey){
       </div>
       <button class="btn primary" style="margin-top:8px;" onclick="confirmarSolicitudCorreccionSolicitud('${solicitudKey.replace(/'/g,"\\'")}')">📨 Enviar a gerencia/master</button>`;
     document.getElementById("modal-incompletos").classList.add("open");
-  }catch(e){ statusMsg("No se pudo abrir el formulario: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo abrir el formulario: " + e.message, false, null, true); }
 }
 
 async function confirmarSolicitudCorreccionSolicitud(solicitudKey){
@@ -24342,16 +24469,16 @@ async function confirmarSolicitudCorreccionSolicitud(solicitudKey){
   const desdePropuesta = desdeEl ? desdeEl.value : "";
   const hastaPropuesta = hastaEl ? hastaEl.value : "";
   const motivo = motivoEl ? motivoEl.value.trim() : "";
-  if (!tipoPropuesto){ statusMsg("Elegí a qué corregirlo.", false); return; }
-  if (!desdePropuesta || !hastaPropuesta){ statusMsg("Elegí ambas fechas.", false); return; }
-  if (hastaPropuesta < desdePropuesta){ statusMsg("La fecha de fin no puede ser anterior a la de inicio.", false); return; }
-  if (!motivo){ statusMsg("Indicá el motivo de la corrección.", false); return; }
+  if (!tipoPropuesto){ statusMsg("Elegí a qué corregirlo.", false, null, true); return; }
+  if (!desdePropuesta || !hastaPropuesta){ statusMsg("Elegí ambas fechas.", false, null, true); return; }
+  if (hastaPropuesta < desdePropuesta){ statusMsg("La fecha de fin no puede ser anterior a la de inicio.", false, null, true); return; }
+  if (!motivo){ statusMsg("Indicá el motivo de la corrección.", false, null, true); return; }
   try{
     const res = await window.storage.get(solicitudKey, false);
     const s = res && res.value ? JSON.parse(res.value) : null;
-    if (!s){ statusMsg("Esa solicitud ya no existe.", false); return; }
+    if (!s){ statusMsg("Esa solicitud ya no existe.", false, null, true); return; }
     if (s.TIPO === tipoPropuesto && s.FECHA_INICIO === desdePropuesta && s.FECHA_FIN === hastaPropuesta){
-      statusMsg("Eso es lo mismo que ya tiene — no hay nada que corregir.", false);
+      statusMsg("Eso es lo mismo que ya tiene — no hay nada que corregir.", false, null, true);
       return;
     }
     const sesion = window.sdgApi && window.sdgApi.sesionActual();
@@ -24373,7 +24500,7 @@ async function confirmarSolicitudCorreccionSolicitud(solicitudKey){
     cerrarModalIncompletos();
     statusMsg("Corrección enviada — queda pendiente de que gerencia/master la revise.");
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo enviar la corrección: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo enviar la corrección: " + e.message, false, null, true); }
 }
 
 async function decidirCorreccionSolicitud(correccionKey, aprobar){
@@ -24395,7 +24522,7 @@ async function decidirCorreccionSolicitud(correccionKey, aprobar){
     await window.storage.set(correccionKey, JSON.stringify(c), false);
     statusMsg(aprobar ? "Corrección aplicada." : "Corrección rechazada.");
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo decidir: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo decidir: " + e.message, false, null, true); }
 }
 
 // Aviso que ve jefatura en sus propias solicitudes (renderSolicitudesPropiasJefatura)
@@ -24426,7 +24553,7 @@ async function marcarCorreccionSolicitudVista(key){
     await window.storage.set(key, JSON.stringify(v), false);
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
     renderAppTopbar();
-  }catch(e){ statusMsg("No se pudo marcar como visto: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo marcar como visto: " + e.message, false, null, true); }
 }
 
 // Jefatura no ve "✅ Días libres y vacaciones otorgados" (exclusivo de
@@ -24649,7 +24776,7 @@ async function eliminarSolicitudOtorgada(key){
   try{
     const res = await window.storage.get(key, false);
     const s = res && res.value ? JSON.parse(res.value) : null;
-    if (!s){ statusMsg("Esa solicitud ya no existe.", false); return; }
+    if (!s){ statusMsg("Esa solicitud ya no existe.", false, null, true); return; }
     const empRes = await window.storage.get(CATALOGS.empleados.prefix + s.EMPLEADO_KEY, false);
     const emp = empRes && empRes.value ? JSON.parse(empRes.value) : null;
     const tipoInfo = TIPOS_SOLICITUD_AUSENCIA[s.TIPO] || { label: s.TIPO };
@@ -24684,7 +24811,7 @@ async function eliminarSolicitudOtorgada(key){
     await agregarBitacora(s.EMPLEADO_KEY, `${tipoInfo.label} eliminado: ${fmtFechaSimple(s.FECHA_INICIO)} al ${fmtFechaSimple(s.FECHA_FIN)}.`);
     statusMsg(`Eliminado.${noTocados ? ` ${noTocados} día(s) ya procesados aparte no se tocaron.` : ""}`, true);
     if (typeof renderDiasLibresVacacionesPanel === "function") renderDiasLibresVacacionesPanel();
-  }catch(e){ statusMsg("No se pudo eliminar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo eliminar: " + e.message, false, null, true); }
 }
 
 function renderTablaSaldos(empleados, todasLasSolicitudes, registrosHorasExtra, hoy){
@@ -24966,7 +25093,7 @@ function ordenarDepartamentos(deptos){
 // (etiquetaCalendarioParaDia ya devuelve el color en formato ARGB, listo
 // para pegarlo directo en el fill de ExcelJS, sin convertir nada).
 async function exportarCalendarioMensualExcel(){
-  if (typeof ExcelJS === "undefined"){ statusMsg("No se pudo cargar el generador de Excel.", false); return; }
+  if (typeof ExcelJS === "undefined"){ statusMsg("No se pudo cargar el generador de Excel.", false, null, true); return; }
   try{
     const mesStr = diasLibresMesCalendario;
     const [anio, mes] = mesStr.split("-").map(Number);
@@ -24990,7 +25117,7 @@ async function exportarCalendarioMensualExcel(){
     const departamentoDeEmpleado = emp => departamentoDeEmpleadoGenerico(emp, puestosPorKey);
 
     const activos = empleados.filter(e => !e.ARCHIVADO);
-    if (!activos.length){ statusMsg("No hay empleados activos para exportar.", false); return; }
+    if (!activos.length){ statusMsg("No hay empleados activos para exportar.", false, null, true); return; }
 
     const grupos = {};
     activos.forEach(e => {
@@ -25082,7 +25209,7 @@ async function exportarCalendarioMensualExcel(){
     const blob = new Blob([buffer], { type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
     descargarBlobComoArchivo(blob, `calendario_dias_libres_${mesStr}.xlsx`);
     statusMsg("Calendario de días libres exportado — una pestaña por departamento.");
-  }catch(e){ statusMsg("No se pudo exportar: " + (e.message || ""), false); }
+  }catch(e){ statusMsg("No se pudo exportar: " + (e.message || ""), false, null, true); }
 }
 
 function calcularDotacionPorDia(empleados, solicitudes, registrosHorasExtra, departamentoDeEmpleado, desdeISO, hastaISO){
