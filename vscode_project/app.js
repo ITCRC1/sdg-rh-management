@@ -19464,7 +19464,7 @@ function renderSeccionTurnosFijos(horariosVisibles, deptoActivo, puedeGestionar,
           return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid var(--paper-line);">
           <div style="font-size:12px; display:flex; align-items:center; gap:6px;">
             <span style="display:inline-block; width:12px; height:12px; border-radius:3px; background:${h.COLOR || "transparent"}; box-shadow:0 0 0 1px rgba(0,0,0,.15); flex:none;"></span>
-            <span><b>${textoHorarioTurno(h)}</b> — ${escapeHtml(h.NOMBRE||"")}${necesitaSelectorDepto ? ` · ${escapeHtml(h.DEPARTAMENTO_MINISTERIO||"")}` : ""}</span>
+            <span><b>${textoHorarioTurno12(h)}</b> — ${escapeHtml(h.NOMBRE||"")}${necesitaSelectorDepto ? ` · ${escapeHtml(h.DEPARTAMENTO_MINISTERIO||"")}` : ""}</span>
           </div>
           <div style="display:flex; gap:4px; flex:none;">
             ${puedeGestionar ? `<button class="btn" style="padding:2px 7px; font-size:10px;" onclick="editarHorario('${h.key}')">✏️ Editar</button>` : ""}
