@@ -490,11 +490,47 @@ function marcasJornadaCompletaDesde(marcaSuelta, jornadaHoras) {
   return { entrada: formatoFechaHoraCortaUTC(entradaTs), salida: formatoFechaHoraCortaUTC(salidaTs) };
 }
 
+// Varias filas pueden resolver al mismo (empleado, fecha): el caso real es un
+// empleado con más de un código en el reloj marcador (reingreso con ficha
+// nueva, tarjeta repuesta, terminal distinto, etc.) — filasDesdeEventosMarcacion
+// agrupa y empareja por CÓDIGO crudo del reloj, antes de saber a qué empleado
+// pertenece cada uno, así que dos códigos de la misma persona producen dos
+// filas independientes para el mismo día. Sin esto, el bucle de guardado
+// escribía la segunda fila encima de la primera (mismo `key` de
+// documentos_historial) y perdía sus marcas en silencio en vez de sumarlas —
+// réplica exacta de la acumulación que ya hace guardarFilasHorasExtra en
+// app.js (variable `acumulado`) para el mismo problema con archivos
+// importados a mano; ahí sí ya se sumaba, acá nunca se había portado.
+function agruparFilasPorEmpleadoYFecha(filas, porKey) {
+  const acumulado = {};
+  const orden = [];
+  filas.forEach((fila) => {
+    const empleado = fila.FICHA_RELOJ ? porKey[fila.FICHA_RELOJ] || null : null;
+    const identificador = normalizarCodigoEmpleado(fila.CODIGO) || normalizarNombreParaMatch(fila.NOMBRE) || "";
+    const key = HORAS_EXTRA_PREFIX + (empleado ? empleado.key : "sinmatch-" + identificador) + ":" + fila.FECHA;
+    if (!acumulado[key]) {
+      orden.push(key);
+      acumulado[key] = {
+        CODIGO: fila.CODIGO, NOMBRE: fila.NOMBRE, FECHA: fila.FECHA, FICHA_RELOJ: fila.FICHA_RELOJ,
+        HORAS_TRABAJADAS: 0, MARCAS: [], MINUTOS_DIURNOS: 0, MINUTOS_NOCTURNOS: 0,
+        INCOMPLETO: false, MARCA_SUELTA: null,
+      };
+    }
+    const acc = acumulado[key];
+    acc.HORAS_TRABAJADAS += fila.HORAS_TRABAJADAS || 0;
+    acc.MINUTOS_DIURNOS += fila.MINUTOS_DIURNOS || 0;
+    acc.MINUTOS_NOCTURNOS += fila.MINUTOS_NOCTURNOS || 0;
+    if (Array.isArray(fila.MARCAS)) acc.MARCAS.push(...fila.MARCAS);
+    if (fila.INCOMPLETO) { acc.INCOMPLETO = true; acc.MARCA_SUELTA = fila.MARCA_SUELTA || null; }
+  });
+  return orden.map((key) => ({ key, fila: acumulado[key] }));
+}
+
 async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSaleAprobados) {
   let creadas = 0, actualizadas = 0, omitidas = 0, sinMatch = 0, confianzaOmitidos = 0;
   diasSaleAprobados = diasSaleAprobados || new Set();
 
-  for (const fila of filas) {
+  for (const { key, fila } of agruparFilasPorEmpleadoYFecha(filas, porKey)) {
     const empleado = fila.FICHA_RELOJ ? porKey[fila.FICHA_RELOJ] || null : null;
     if (esEmpleadoConfianza(empleado)) { confianzaOmitidos++; continue; }
 
@@ -532,8 +568,6 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       ? marcasJornadaCompletaDesde(marcaSuelta, jornada)
       : null;
 
-    const identificador = normalizarCodigoEmpleado(fila.CODIGO) || normalizarNombreParaMatch(fila.NOMBRE) || "";
-    const key = HORAS_EXTRA_PREFIX + (empleado ? empleado.key : "sinmatch-" + identificador) + ":" + fila.FECHA;
     const existente = await obtenerDocumento(key);
     // Réplica exacta del aviso de guardarFilasHorasExtra (app.js): un
     // registro ya decidido no se toca, pero si el reloj ya trae marcas
