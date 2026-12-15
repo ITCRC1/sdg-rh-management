@@ -602,6 +602,10 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       EMPLEADO_KEY: empleado ? empleado.key : null,
       FECHA: fila.FECHA,
       HORAS_EXTRA: Math.round(horasExtra * 100) / 100,
+      // Réplica exacta de HORAS_EXTRA_SISTEMA en guardarFilasHorasExtra
+      // (app.js) — valor calculado al sincronizar, sin tocar nunca después,
+      // para saber si jefatura/gerencia subieron o bajaron las horas a mano.
+      HORAS_EXTRA_SISTEMA: Math.round(horasExtra * 100) / 100,
       MARCAS: marcas,
       INCOMPLETO: incompleto,
       MARCA_SUELTA: marcaSuelta,
@@ -613,6 +617,7 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
     };
     if (marcasSiSalida) {
       valor.HORAS_EXTRA = 0;
+      valor.HORAS_EXTRA_SISTEMA = 0;
       valor.MARCAS = [marcasSiSalida];
       valor.INCOMPLETO = false;
       valor.MARCA_SUELTA = null;

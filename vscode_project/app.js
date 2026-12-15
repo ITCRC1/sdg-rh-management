@@ -11258,6 +11258,11 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
       EMPLEADO_KEY: info.EMPLEADO_KEY,
       FECHA: info.FECHA,
       HORAS_EXTRA: horasExtraRedondeadas,
+      // Valor que el sistema calculó al sincronizar, sin tocar nunca después
+      // (ver requiereMotivoHorasExtra): la referencia para saber si alguien
+      // después SUBIÓ o BAJÓ las horas a mano, y por lo tanto si hace falta
+      // pedirle el motivo del cambio.
+      HORAS_EXTRA_SISTEMA: horasExtraRedondeadas,
       MARCAS: info.MARCAS,
       INCOMPLETO: info.INCOMPLETO,
       MARCA_SUELTA: info.MARCA_SUELTA,
@@ -11269,6 +11274,7 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
     };
     if (marcasSiSalida){
       value.HORAS_EXTRA = 0;
+      value.HORAS_EXTRA_SISTEMA = 0;
       value.MARCAS = [marcasSiSalida];
       value.INCOMPLETO = false;
       value.MARCA_SUELTA = null;
@@ -12726,8 +12732,12 @@ async function relojEscanearDiscrepancias(){
       salida: formatoFechaHoraCortaUTC(Math.floor(sal.ts / 60000) * 60000),
     })));
 
+    // Respeta el buscador (y "solo incompletos") igual que la tabla de
+    // pantalla — antes recorría v.personas directo (TODAS las personas del
+    // rango cargado, sin importar el filtro escrito), así que buscar una sola
+    // persona igual mostraba el reporte completo de todo el mundo.
     const hallazgos = [];
-    v.personas.forEach(p => {
+    relojPersonasVisibles().forEach(p => {
       if (!p.ficha) return; // sin ficha no hay con qué comparar en Horas Extra (ver "Sin identificar" aparte)
       p.dias.forEach(d => {
         if (!d.usadas.length) return;
@@ -12842,6 +12852,7 @@ async function aplicarHorasDelRelojHallazgo(empKey, fecha){
       EMPLEADO_KEY: empKey,
       FECHA: fecha,
       HORAS_EXTRA: horasExtra,
+      HORAS_EXTRA_SISTEMA: horasExtra,
       MARCAS: marcas,
       INCOMPLETO: !d.completo,
       MARCA_SUELTA: d.completo ? null : ((existente && existente.MARCA_SUELTA) || null),
@@ -14092,6 +14103,7 @@ async function renderHorasExtrasPanel(){
       const tipoDia = r.TIPO_DIA || "laboral";
       const correccion = correccionesPorRegistro[r.key];
       const etiquetaTipoDia = t => (TIPOS_DIA_HORARIO[t] ? TIPOS_DIA_HORARIO[t].label : t);
+      horasExtraSistemaPorKey[r.key] = Number(r.HORAS_EXTRA_SISTEMA);
       let acciones = "";
       if (r.ESTADO === "pendiente" && r.INCOMPLETO && r.EMPLEADO_KEY && puedeAprobar){
         acciones = `<button class="use" onclick="marcarJornadaCompletaTurno('${keyEsc}')">⚡ Marcar jornada completa</button>
@@ -14102,9 +14114,8 @@ async function renderHorasExtrasPanel(){
             ${Object.keys(TIPOS_DIA_HORARIO).map(t => `<option value="${t}"${t === tipoDia ? " selected" : ""}>${TIPOS_DIA_HORARIO[t].emoji} ${TIPOS_DIA_HORARIO[t].label}</option>`).join("")}
           </select>
           ${tipoDia === "laboral" ? renderInputHorasExtra(r, keyEsc) : ""}
-          ${tipoDia === "laboral" && Number(r.HORAS_EXTRA) > 0 ? renderInputMotivoHorasExtra(r, keyEsc) : ""}
-          <button class="use" onclick="aprobarHoraExtra('${keyEsc}')">✅ Aprobar</button>
-          <button class="del" onclick="rechazarHoraExtra('${keyEsc}')">🚫 Rechazar</button>`;
+          ${requiereMotivoHorasExtra(r) ? renderInputMotivoHorasExtra(r, keyEsc) : ""}
+          <button class="use" onclick="aprobarHoraExtra('${keyEsc}')">✅ Aprobar</button>`;
       } else if (r.ESTADO === "pendiente" && !r.EMPLEADO_KEY && puedeEditar){
         acciones = `<button class="use" onclick="mostrarModalAsignarHoraExtra('${keyEsc}')">🔗 Identificar</button>
           <button class="del" onclick="rechazarHoraExtra('${keyEsc}')">🚫 Descartar</button>`;
@@ -14119,10 +14130,9 @@ async function renderHorasExtrasPanel(){
         acciones = `${bloqueCorreccion}<select class="btn" style="padding:5px 6px;" onchange="cambiarTipoDiaHoraExtra('${keyEsc}', this.value)">
             ${Object.keys(TIPOS_DIA_HORARIO).map(t => `<option value="${t}"${t === tipoDia ? " selected" : ""}>${TIPOS_DIA_HORARIO[t].emoji} ${TIPOS_DIA_HORARIO[t].label}</option>`).join("")}
           </select>
-          ${r.MOTIVO_HORAS_EXTRA ? `<div class="meta" style="font-size:10.5px; max-width:300px;">📝 Motivo: ${escapeHtml(r.MOTIVO_HORAS_EXTRA)}</div>` : ""}
           <button class="use" onclick="aprobarHoraExtraFinal('${keyEsc}')">✅ Aprobar (final)</button>
           ${tipoDia === "laboral" ? renderInputHorasExtra(r, keyEsc) : ""}
-          <button class="del" onclick="rechazarHoraExtraFinal('${keyEsc}')">🚫 Rechazar</button>`;
+          ${requiereMotivoHorasExtra(r) ? renderInputMotivoHorasExtra(r, keyEsc) : (r.MOTIVO_HORAS_EXTRA ? `<div class="meta" style="font-size:10.5px; max-width:300px;">📝 Motivo: ${escapeHtml(r.MOTIVO_HORAS_EXTRA)}</div>` : "")}`;
       } else if (r.ESTADO === "aprobada_jefatura"){
         let bloqueCorreccionJefatura = "";
         if (esJefatura && correccion && correccion.ESTADO === "pendiente"){
@@ -14245,7 +14255,6 @@ async function renderHorasExtrasPanel(){
           const keysJson = escapeHtml(JSON.stringify(keysSel));
           html += `<div class="catalog-toolbar" style="margin-bottom:10px;">
             <button class="btn primary" onclick="aprobarVariasHorasExtra(JSON.parse(this.dataset.keys))" data-keys='${keysJson}'>✅ Aprobar los ${diasCompletos.length} días</button>
-            <button class="btn" onclick="rechazarVariasHorasExtra(JSON.parse(this.dataset.keys))" data-keys='${keysJson}'>🚫 Rechazar los ${diasCompletos.length} días</button>
           </div>`;
         }
         html += diasSel.map(renderFilaHorasExtra).join("");
@@ -14502,10 +14511,10 @@ async function aprobarHoraExtra(key){
       if (!isNaN(horasEditadas) && horasEditadas >= 0) v.HORAS_EXTRA = Math.round(horasEditadas * 100) / 100;
       delete horasExtraEdicionesPendientes[key];
     }
-    if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0){
+    if (requiereMotivoHorasExtra(v)){
       const motivo = leerMotivoHorasExtra(key);
       if (!motivo){
-        statusMsg("Tenés que indicar el motivo de las horas extra antes de aprobar.", false);
+        statusMsg("Tenés que indicar el motivo del cambio en las horas extra antes de aprobar.", false);
         abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
         return;
       }
@@ -14524,7 +14533,9 @@ async function aprobarHoraExtra(key){
 
 // Aprobación FINAL — exclusiva de gerencia (el servidor lo exige incluso
 // para master). Solo después de esto el día cuenta en el reporte de
-// horarios para pago de planilla.
+// horarios para pago de planilla. Ya no existe un "rechazo" acá tampoco —
+// si gerencia vuelve a tocar las horas en este mismo paso, se le exige el
+// motivo igual que a jefatura (ver requiereMotivoHorasExtra).
 async function aprobarHoraExtraFinal(key){
   try{
     const r = await window.storage.get(key, false);
@@ -14539,6 +14550,15 @@ async function aprobarHoraExtraFinal(key){
       if (!isNaN(horasEditadas) && horasEditadas >= 0) v.HORAS_EXTRA = Math.round(horasEditadas * 100) / 100;
       delete horasExtraEdicionesPendientes[key];
     }
+    if (requiereMotivoHorasExtra(v)){
+      const motivo = leerMotivoHorasExtra(key);
+      if (!motivo){
+        statusMsg("Tenés que indicar el motivo del cambio en las horas extra antes de aprobar en definitiva.", false);
+        abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
+        return;
+      }
+      v.MOTIVO_HORAS_EXTRA = motivo;
+    }
     v.ESTADO = "aprobada";
     v.APROBADO_FINAL_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
     v.FECHA_DECISION_FINAL = new Date().toISOString();
@@ -14546,25 +14566,6 @@ async function aprobarHoraExtraFinal(key){
     statusMsg("Aprobado en definitiva — ya cuenta para el reporte de planilla.");
     renderHorasExtrasPanel();
   }catch(e){ statusMsg("No se pudo aprobar: " + e.message, false); }
-}
-
-// Rechazo en la aprobación final — gerencia puede devolver/descartar algo
-// que jefatura ya había aprobado, si al revisar el dato final no le calza.
-async function rechazarHoraExtraFinal(key){
-  const motivo = prompt("Motivo del rechazo en la aprobación final (opcional):", "");
-  if (motivo === null) return;
-  try{
-    const r = await window.storage.get(key, false);
-    const v = r && r.value ? JSON.parse(r.value) : null;
-    if (!v) return;
-    v.ESTADO = "rechazada";
-    v.APROBADO_FINAL_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
-    v.FECHA_DECISION_FINAL = new Date().toISOString();
-    v.MOTIVO_RECHAZO = motivo.trim() || "Rechazado en la aprobación final de gerencia";
-    await window.storage.set(key, JSON.stringify(v), false);
-    statusMsg("Rechazado en la aprobación final.");
-    renderHorasExtrasPanel();
-  }catch(e){ statusMsg("No se pudo rechazar: " + e.message, false); }
 }
 
 // Cambia el tipo de día (laboral/libre/incapacidad/permiso sin goce/ausencia)
@@ -14685,6 +14686,29 @@ async function eliminarGrupoSinIdentificar(grupoKey){
 // para no perder ediciones a medio hacer).
 let horasExtraEdicionesPendientes = {}; // key del registro -> texto tal cual lo escribió el usuario
 
+// Ya no existe "rechazar" las horas de un día laboral (la persona sí
+// trabajó) — lo único que se puede hacer es AJUSTAR el número (subirlo si
+// hubo más horas de las que el reloj calculó, bajarlo si hubo menos, incluso
+// a 0) y, en cualquiera de los dos casos, decir por qué. HORAS_EXTRA_SISTEMA
+// (ver guardarFilasHorasExtra/reloj-sync.js) es el valor que calculó el
+// sistema al sincronizar y nunca se vuelve a tocar después, así que sirve de
+// referencia fija para detectar un ajuste aunque el resultado final quede en
+// 0 (antes un día bajado a 0 no pedía motivo porque la regla solo miraba
+// "¿quedó con horas extra?", no "¿cambió respecto al cálculo original?").
+function requiereMotivoHorasExtra(r, horasFinal){
+  if ((r.TIPO_DIA || "laboral") !== "laboral") return false;
+  const horas = (typeof horasFinal === "number" && !isNaN(horasFinal)) ? horasFinal : (Number(r.HORAS_EXTRA) || 0);
+  if (horas > 0) return true;
+  const sistema = Number(r.HORAS_EXTRA_SISTEMA);
+  return !isNaN(sistema) && sistema > 0 && horas < sistema;
+}
+
+// HORAS_EXTRA_SISTEMA de cada fila dibujada en el panel — key del registro ->
+// número — para que marcarEdicionHorasExtraPendiente/abrirDialogoMotivoHorasExtraAuto
+// sepan si una edición en vivo es una reducción respecto al cálculo original,
+// sin tener que volver a leer el registro del servidor en cada tecla.
+let horasExtraSistemaPorKey = {};
+
 // Motivo de las horas extra: requisito para que jefatura/gerencia aprueben
 // un día laboral (o un turno sin marcar que se completa) — se lee directo
 // del <input> de la fila al momento de aprobar, no se guarda en un borrador
@@ -14751,13 +14775,19 @@ function abrirDialogoMotivoHorasExtraAuto(key, horasForzadas){
   if (horasExtraMotivosPendientes[key]) return; // esta fila ya se justificó
   if (document.getElementById("motivo-he-" + key)) return; // ya tiene su propio campo visible
   const horas = (typeof horasForzadas === "number") ? horasForzadas : parseHorasReloj(horasExtraEdicionesPendientes[key]);
-  if (isNaN(horas) || horas <= 0) return; // se corrigió de vuelta a 0 antes de que abriera
+  const sistema = horasExtraSistemaPorKey[key];
+  const esReduccion = typeof sistema === "number" && !isNaN(sistema) && sistema > 0 && !isNaN(horas) && horas < sistema;
+  if ((isNaN(horas) || horas <= 0) && !esReduccion) return; // se corrigió de vuelta al valor del sistema antes de que abriera
   horasExtraMotivoAutoKeyActual = key;
   const body = document.getElementById("modal-incompletos-body");
-  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = "📝 Justificar horas extra";
+  const esSoloReduccion = esReduccion && horas <= 0;
+  document.getElementById("modal-incompletos").querySelector(".modal-head span").textContent = esSoloReduccion ? "📝 Justificar reducción de horas extra" : "📝 Justificar horas extra";
+  const mensaje = esSoloReduccion
+    ? `El sistema había calculado <b>${escapeHtml(fmtHorasReloj(sistema))} h</b> extra para este día y lo vas a dejar en 0 — indicá el motivo de la reducción antes de poder aprobarlo.`
+    : `Este día quedó con <b>${escapeHtml(fmtHorasReloj(horas))} h</b> extra — indicá el motivo antes de poder aprobarlo.`;
   body.innerHTML = `
-    <div style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;">Este día quedó con <b>${escapeHtml(fmtHorasReloj(horas))} h</b> extra — indicá el motivo antes de poder aprobarlo.</div>
-    <div class="field"><label>Motivo</label><textarea id="dialogo-motivo-he" rows="3" placeholder="¿Por qué tuvo horas extra este empleado?"></textarea></div>
+    <div style="font-size:12.5px; color:var(--ink-soft); margin-bottom:10px;">${mensaje}</div>
+    <div class="field"><label>Motivo</label><textarea id="dialogo-motivo-he" rows="3" placeholder="¿Por qué cambiaron las horas extra de este empleado?"></textarea></div>
     <button class="btn primary" style="margin-top:8px;" onclick="confirmarDialogoMotivoHorasExtra()">✅ Guardar motivo</button>`;
   document.getElementById("modal-incompletos").classList.add("open");
   const ta = document.getElementById("dialogo-motivo-he");
@@ -15080,8 +15110,14 @@ async function mostrarModalHistorialHorasExtra(key){
   }catch(e){ body.innerHTML = `<div class="empty-state">No se pudo cargar: ${escapeHtml(e.message || "")}</div>`; }
 }
 
+// Único uso que queda: "🚫 Descartar" un registro de Horas Extra SIN ficha
+// asignada (el reloj/archivo trajo un código o nombre que no se pudo
+// identificar) — no es un rechazo de las horas de un empleado, es borrar un
+// renglón que todavía no es de nadie. Las horas de alguien YA identificado
+// nunca se "rechazan": se ajustan (con motivo) y se aprueban, ver
+// requiereMotivoHorasExtra.
 async function rechazarHoraExtra(key){
-  const motivo = prompt("Motivo del rechazo (opcional):", "");
+  const motivo = prompt("Motivo para descartar este registro sin identificar (opcional):", "");
   if (motivo === null) return; // canceló el prompt
   try{
     const r = await window.storage.get(key, false);
@@ -15092,24 +15128,27 @@ async function rechazarHoraExtra(key){
     v.FECHA_DECISION = new Date().toISOString();
     v.MOTIVO_RECHAZO = motivo.trim();
     await window.storage.set(key, JSON.stringify(v), false);
-    statusMsg("Horas extra rechazadas.");
+    statusMsg("Registro descartado.");
     renderHorasExtrasPanel();
-  }catch(e){ statusMsg("No se pudo rechazar: " + e.message, false); }
+  }catch(e){ statusMsg("No se pudo descartar: " + e.message, false); }
 }
 
-// Aprobar/rechazar varios días de un mismo empleado de un tirón, desde su
-// vista de detalle — para revisar de una vez lo que se sube cada 3 días en
-// vez de aprobar registro por registro. Si uno falla no se detiene el resto.
+// Aprobar varios días de un mismo empleado de un tirón, desde su vista de
+// detalle — para revisar de una vez lo que se sube cada 3 días en vez de
+// aprobar registro por registro. Si uno falla no se detiene el resto.
 // Primera instancia: deja "aprobada_jefatura", pendiente de la aprobación
-// final de gerencia (ver aprobarVariasHorasExtraFinal).
+// final de gerencia (ver aprobarVariasHorasExtraFinal). Ya no hay un
+// "rechazar en lote": un día laboral no se rechaza, se ajusta (ver
+// requiereMotivoHorasExtra) y eso se hace fila por fila, no en bloque.
 async function aprobarVariasHorasExtra(keys){
   if (!Array.isArray(keys) || !keys.length) return;
-  // Igual que aprobarHoraExtra (fila individual): un día laboral con horas
-  // extra necesita motivo antes de aprobar. Antes esto se saltaba por
-  // completo en el lote — ni se exigía, ni se leía, ni se guardaba lo que la
-  // jefatura hubiera escrito en el campo de motivo de cada fila (ver
-  // renderInputMotivoHorasExtra) — por eso la razón obligatoria nunca
-  // quedaba registrada al aprobar varios días de un tirón.
+  // Igual que aprobarHoraExtra (fila individual): un día laboral con un
+  // ajuste en las horas (extra o reducción) necesita motivo antes de
+  // aprobar. Antes esto se saltaba por completo en el lote — ni se exigía,
+  // ni se leía, ni se guardaba lo que la jefatura hubiera escrito en el
+  // campo de motivo de cada fila (ver renderInputMotivoHorasExtra) — por eso
+  // la razón obligatoria nunca quedaba registrada al aprobar varios días de
+  // un tirón.
   const registros = {};
   for (const key of keys){
     try{
@@ -15117,8 +15156,8 @@ async function aprobarVariasHorasExtra(keys){
       const v = r && r.value ? JSON.parse(r.value) : null;
       if (!v) continue;
       registros[key] = v;
-      if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0 && !leerMotivoHorasExtra(key)){
-        statusMsg(`Falta el motivo de las horas extra del ${fmtFechaSimple(v.FECHA)} — completalo antes de aprobar en lote.`, false);
+      if (requiereMotivoHorasExtra(v) && !leerMotivoHorasExtra(key)){
+        statusMsg(`Falta el motivo del cambio en las horas extra del ${fmtFechaSimple(v.FECHA)} — completalo antes de aprobar en lote.`, false);
         abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
         return;
       }
@@ -15130,7 +15169,7 @@ async function aprobarVariasHorasExtra(keys){
     const v = registros[key];
     if (!v) continue;
     try{
-      if ((v.TIPO_DIA || "laboral") === "laboral" && Number(v.HORAS_EXTRA) > 0){
+      if (requiereMotivoHorasExtra(v)){
         v.MOTIVO_HORAS_EXTRA = leerMotivoHorasExtra(key);
       }
       v.ESTADO = "aprobada_jefatura";
@@ -15147,15 +15186,30 @@ async function aprobarVariasHorasExtra(keys){
 }
 
 // Aprobación FINAL en lote — exclusiva de gerencia (el servidor lo exige).
+// Mismo chequeo de motivo que la versión individual (ver aprobarHoraExtraFinal).
 async function aprobarVariasHorasExtraFinal(keys){
   if (!Array.isArray(keys) || !keys.length) return;
-  if (!confirm(`¿Aprobar en definitiva ${keys.length} día(s) para el reporte de planilla?`)) return;
-  let ok = 0;
+  const registros = {};
   for (const key of keys){
     try{
       const r = await window.storage.get(key, false);
       const v = r && r.value ? JSON.parse(r.value) : null;
       if (!v) continue;
+      registros[key] = v;
+      if (requiereMotivoHorasExtra(v) && !leerMotivoHorasExtra(key)){
+        statusMsg(`Falta el motivo del cambio en las horas extra del ${fmtFechaSimple(v.FECHA)} — completalo antes de aprobar en lote.`, false);
+        abrirDialogoMotivoHorasExtraAuto(key, Number(v.HORAS_EXTRA));
+        return;
+      }
+    }catch(e){ /* se revisa de nuevo al guardar */ }
+  }
+  if (!confirm(`¿Aprobar en definitiva ${keys.length} día(s) para el reporte de planilla?`)) return;
+  let ok = 0;
+  for (const key of keys){
+    const v = registros[key];
+    if (!v) continue;
+    try{
+      if (requiereMotivoHorasExtra(v)) v.MOTIVO_HORAS_EXTRA = leerMotivoHorasExtra(key);
       v.ESTADO = "aprobada";
       v.APROBADO_FINAL_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
       v.FECHA_DECISION_FINAL = new Date().toISOString();
@@ -15164,29 +15218,6 @@ async function aprobarVariasHorasExtraFinal(keys){
     }catch(e){ /* se sigue con el resto aunque uno falle */ }
   }
   statusMsg(`${ok} de ${keys.length} día(s) aprobados en definitiva.`, ok === keys.length);
-  renderHorasExtrasPanel();
-}
-
-async function rechazarVariasHorasExtra(keys){
-  if (!Array.isArray(keys) || !keys.length) return;
-  const motivo = prompt(`Motivo del rechazo para los ${keys.length} día(s) (opcional):`, "");
-  if (motivo === null) return; // canceló el prompt
-  let ok = 0;
-  for (const key of keys){
-    try{
-      const r = await window.storage.get(key, false);
-      const v = r && r.value ? JSON.parse(r.value) : null;
-      if (!v) continue;
-      v.ESTADO = "rechazada";
-      v.APROBADO_POR = (window.sdgApi && window.sdgApi.sesionActual() && window.sdgApi.sesionActual().email) || "";
-      v.FECHA_DECISION = new Date().toISOString();
-      v.MOTIVO_RECHAZO = motivo.trim();
-      await window.storage.set(key, JSON.stringify(v), false);
-      ok++;
-    }catch(e){ /* se sigue con el resto aunque uno falle */ }
-  }
-  horasExtraEmpleadoSeleccionado = null;
-  statusMsg(`${ok} de ${keys.length} día(s) rechazados.`, ok === keys.length);
   renderHorasExtrasPanel();
 }
 
