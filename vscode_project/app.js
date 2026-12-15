@@ -14271,10 +14271,41 @@ async function renderHorasExtrasPanel(){
           if (b === "Sin departamento") return -1;
           return a.localeCompare(b);
         });
+
+        // Misma "📊 Distribución por departamento" que ya tienen las demás
+        // pestañas (aprobación final/aprobadas/rechazadas) — acá se arma sobre
+        // el roster por empleado en vez de sobre la lista plana, sumando los
+        // día(s) de cada persona del departamento.
+        if (horasExtraDeptoDistribucion && !porDeptoRoster[horasExtraDeptoDistribucion]) horasExtraDeptoDistribucion = null;
+        if (deptosRoster.length > 1){
+          html += `<div class="section-card" style="margin-bottom:12px;"><div class="section-body">
+            <div style="font-weight:700; color:var(--navy-deep); margin-bottom:6px;">📊 Distribución por departamento</div>
+            <div style="font-size:11px; color:var(--ink-soft); margin-bottom:6px;">Toca un departamento para ver solo sus registros abajo.</div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              ${deptosRoster.map(depto => {
+                const entradas = porDeptoRoster[depto];
+                const registros = entradas.reduce((s, e) => s + e.dias.length, 0);
+                const horas = entradas.reduce((s, e) => s + e.dias.reduce((ss, d) => ss + (d.HORAS_EXTRA || 0), 0), 0);
+                const activo = horasExtraDeptoDistribucion === depto;
+                const deptoEsc = depto.replace(/'/g,"\\'");
+                return `<div style="flex:1 1 160px; border:1px solid ${activo ? "var(--navy-deep)" : "var(--paper-line)"}; ${activo ? "background:#EEF3FA;" : ""} border-radius:6px; padding:6px 10px; cursor:pointer;" onclick="horasExtraDeptoDistribucion=${activo ? "null" : `'${deptoEsc}'`}; renderHorasExtrasPanel();">
+                  <div style="font-size:11px; font-weight:700; color:var(--navy-deep); text-transform:uppercase; letter-spacing:.5px;">${escapeHtml(depto)}</div>
+                  <div style="font-size:12.5px; margin-top:2px;">${registros} registro(s) · <b>${fmtHorasReloj(horas)} h</b></div>
+                </div>`;
+              }).join("")}
+            </div>
+          </div></div>`;
+        }
+
+        const deptosAMostrarRoster = horasExtraDeptoDistribucion ? [horasExtraDeptoDistribucion] : deptosRoster;
+        if (horasExtraDeptoDistribucion){
+          html += `<button class="btn" style="margin-bottom:10px;" onclick="horasExtraDeptoDistribucion=null; renderHorasExtrasPanel();">← Ver todos los departamentos</button>`;
+        }
+
         if (!deptosRoster.length){
           html += `<div class="empty-state">No hay registros en esta vista.</div>`;
         } else {
-          html += deptosRoster.map(depto => `
+          html += deptosAMostrarRoster.map(depto => `
             <div style="font-size:11px; font-weight:700; color:var(--navy-deep); text-transform:uppercase; letter-spacing:.5px; margin:12px 0 4px;">${escapeHtml(depto)} (${porDeptoRoster[depto].length})</div>
             ${porDeptoRoster[depto].map(({ empKey, emp, dias }) => {
               const incompletos = dias.filter(d => d.INCOMPLETO).length;
