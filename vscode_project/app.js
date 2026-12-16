@@ -19863,6 +19863,7 @@ async function exportarHorarioSemana(){
       const etiqueta = etiquetaAusenciaHorario(r);
       if (etiqueta && r.EMPLEADO_KEY && r.FECHA) ausenciaPorClave[r.EMPLEADO_KEY + "|" + r.FECHA] = etiqueta;
     });
+    marcarDiasDeSalida(ausenciaPorClave);
 
     const dias = [];
     for (let i = 0; i < 7; i++){
@@ -20259,6 +20260,22 @@ function etiquetaAusenciaHorario(registro){
   return null;
 }
 
+// Agrega "Sale" a ausenciaPorClave (mutándolo) en el día ANTES de que
+// arranque cada bloque de "Día libre"/"Vacaciones": es el último día
+// trabajado antes de salir, así que no se le puede asignar lugar/turno (ver
+// renderGrillaHorarioPorEmpleado). Solo se marca si ese día de antes no
+// tiene ya su propia ausencia, para no pisar con "Sale" todos los días de un
+// bloque de varios días libres seguidos salvo el último.
+function marcarDiasDeSalida(ausenciaPorClave){
+  Object.keys(ausenciaPorClave).forEach(clave => {
+    const sep = clave.lastIndexOf("|");
+    const d = new Date(clave.slice(sep + 1) + "T00:00:00");
+    d.setDate(d.getDate() - 1);
+    const claveAntes = clave.slice(0, sep) + "|" + isoDeFechaLocal(d);
+    if (!ausenciaPorClave[claveAntes]) ausenciaPorClave[claveAntes] = "Sale";
+  });
+}
+
 function renderSeccionAsignacionHorarios(empleadosVisibles, horarios, lugares, asignados, departamentoDeEmpleado, semanaDesdeISO, puedeGestionar, deptoActivo, ausenciaPorClave){
   const dias = [];
   for (let i = 0; i < 7; i++){
@@ -20363,7 +20380,7 @@ function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, a
               const l = lugaresDelDepto.find(x => x.key === lugarKeyActual);
               const h = horariosDelDepto.find(x => x.key === horarioKeyActual);
 
-              if (!puedeGestionar){
+              if (!puedeGestionar || etiquetaAusencia === "Sale"){
                 return `<td style="padding:4px; border:1px solid var(--paper-line); text-align:center;">${pastillaCeldaHorario(l, h, etiquetaAusencia, "")}</td>`;
               }
               if (faltaCatalogo){
@@ -20553,6 +20570,7 @@ async function renderHorariosPanel(){
       const etiqueta = etiquetaAusenciaHorario(r);
       if (etiqueta && r.EMPLEADO_KEY && r.FECHA) ausenciaPorClave[r.EMPLEADO_KEY + "|" + r.FECHA] = etiqueta;
     });
+    marcarDiasDeSalida(ausenciaPorClave);
 
     if (!horariosSemanaDesde) horariosSemanaDesde = isoDeFechaLocal(lunesDeLaSemana(new Date()));
 
