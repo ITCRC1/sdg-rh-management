@@ -20229,6 +20229,18 @@ async function guardarCeldaHorarioInline(empKey, fechaISO){
   renderHorariosPanel();
 }
 
+// Atajo de "🗑️ Eliminar" en la celda: deja los dos selects en blanco y
+// guarda directo, sin que la persona tenga que elegir "Lugar…"/"Turno…" a
+// mano antes de poder guardar.
+async function eliminarHorarioAsignadoCelda(empKey, fechaISO){
+  try{
+    await fijarHorarioAsignado(empKey, fechaISO, "", "");
+    statusMsg("Día sin asignar.");
+  }catch(e){ statusMsg("No se pudo eliminar: " + e.message, false); return; }
+  horariosCeldasAbiertas.delete(empKey + "|" + fechaISO);
+  renderHorariosPanel();
+}
+
 // Color de respaldo para un turno creado ANTES de que existiera el campo
 // COLOR (ver PALETA_COLORES_TURNO) — gris neutro, para que la vista por
 // lugar no quede con una pastilla sin color en vez de romper.
@@ -20378,6 +20390,7 @@ function renderGrillaHorarioPorEmpleado(empleadosOrdenados, horarios, lugares, a
                 ${muestraBotones ? `<div style="display:flex; gap:3px; margin-top:3px;">
                   <button class="btn primary" style="flex:1; font-size:9.5px; padding:2px 0;" onclick="guardarCeldaHorarioInline('${emp.key}', '${fechaISO}')">Guardar</button>
                   <button class="btn" style="flex:1; font-size:9.5px; padding:2px 0;" onclick="cancelarEdicionCeldaHorario('${emp.key}', '${fechaISO}')">Cancelar</button>
+                  ${lugarKeyActual && horarioKeyActual ? `<button class="btn del" style="flex:1; font-size:9.5px; padding:2px 0;" onclick="eliminarHorarioAsignadoCelda('${emp.key}', '${fechaISO}')">🗑️ Eliminar</button>` : ""}
                 </div>` : ""}
               </td>`;
             }).join("")}
