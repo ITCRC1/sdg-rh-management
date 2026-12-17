@@ -28512,11 +28512,24 @@ function actualizarCamposArchivar(){
     mostrarCampoFechaArchivo(true);
     return;
   }
-  if (wrap) wrap.style.display = esRenuncia ? "block" : "none";
-  if (!esRenuncia){
+  // Con menos de 3 meses de antigüedad (período de prueba, Art. 63 CT) el
+  // preaviso del Art. 28 CT da 0 días — no tiene sentido preguntar si lo va
+  // a trabajar o no cuando la ley no le exige ninguno a esta persona.
+  const fechaIngreso = archivarPendingEmp ? parsearFechaEmpleado(archivarPendingEmp.FECHA_INGRESO_EMP) : null;
+  const preavisoAplica = esRenuncia && !!fechaIngreso && calcularPreavisoEstimado(fechaIngreso, new Date(), 0).dias > 0;
+
+  if (wrap) wrap.style.display = preavisoAplica ? "block" : "none";
+  if (!preavisoAplica){
     archivarPreavisoRespuesta = null;
     restaurarCampoFechaArchivar();
     mostrarCampoFechaArchivo(true);
+    if (esRenuncia){
+      const info = document.getElementById("archivar-preaviso-info");
+      if (info){
+        info.style.display = "block";
+        info.innerHTML = `<div class="hint" style="margin-bottom:6px;">Con menos de 3 meses de antigüedad (período de prueba, Art. 63 CT) no aplica preaviso — se archiva directo con la fecha de salida real.</div>`;
+      }
+    }
   } else {
     // Recién se eligió Renuncia, todavía no se contestó Sí/No — se oculta
     // hasta que se sepa si de verdad se va a archivar ya (No) o más
