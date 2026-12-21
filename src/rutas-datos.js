@@ -50,6 +50,17 @@ function claveValida(clave) {
 // --------------------------------------------------------------------------
 const HORAS_EXTRA_PREFIX = "horas_extra:";
 const SOLICITUD_AUSENCIA_PREFIX = "solicitud_ausencia:";
+// correccion_horas_extra:<empleadoKey>:<fecha>:<timestamp> y
+// correccion_solicitud:<empleadoKey>:<timestamp> (ver solicitarCorreccionHorasExtra/
+// solicitarCorreccionSolicitud en app.js): jefatura las CREA (ESTADO
+// "pendiente") para pedir que gerencia/master corrija un día de horas extra o
+// una solicitud de días libres/vacaciones ya otorgada; gerencia/master
+// deciden (aprobar/rechazar) sobre esa misma clave. Mismo alcance por equipo
+// que horas_extra:/solicitud_ausencia: — el empleadoKey sale del mismo
+// segundo segmento de la clave (ver horaExtraPerteneceAEquipo/
+// solicitudPerteneceAEquipo, reutilizadas tal cual).
+const CORRECCION_HORAS_EXTRA_PREFIX = "correccion_horas_extra:";
+const CORRECCION_SOLICITUD_PREFIX = "correccion_solicitud:";
 const INCAPACIDAD_PREFIX = "incapacidad:";
 const EMPLEADO_PREFIX = "cat_empleado:";
 const PUESTO_PREFIX = "cat_puesto:";
@@ -447,6 +458,27 @@ async function puedeEscribirClave(usuario, propiedad, clave, valorNuevo) {
     if (!nuevo || nuevo.ESTADO !== "pendiente") return false;
     return solicitudPerteneceAEquipo(propiedad, clave, usuario.puesto);
   }
+  // Corrección de un día de horas_extra: ya decidido, o de una solicitud de
+  // días libres/vacaciones ya otorgada (ver arriba) — jefatura solo puede
+  // CREARLA (ESTADO "pendiente") para su propio equipo; aprobarla o
+  // rechazarla queda exclusivo de gerencia/master (ya resuelto más arriba por
+  // A.PUEDEN_ESCRIBIR). Reutiliza horaExtraPerteneceAEquipo/
+  // solicitudPerteneceAEquipo tal cual: el empleadoKey sale del mismo segundo
+  // segmento de la clave sin importar el prefijo.
+  if (usuario.rol === "jefatura" && (clave.startsWith(CORRECCION_HORAS_EXTRA_PREFIX) || clave.startsWith(CORRECCION_SOLICITUD_PREFIX)) && typeof valorNuevo === "string") {
+    let nuevo = null;
+    try {
+      nuevo = JSON.parse(valorNuevo);
+    } catch (e) {
+      return false;
+    }
+    if (!nuevo || nuevo.ESTADO !== "pendiente") return false;
+    const actual = await valorDeClave(propiedad, clave);
+    if (actual) return false;
+    return clave.startsWith(CORRECCION_HORAS_EXTRA_PREFIX)
+      ? horaExtraPerteneceAEquipo(propiedad, clave, usuario.puesto)
+      : solicitudPerteneceAEquipo(propiedad, clave, usuario.puesto);
+  }
   // incapacidad: queda fuera a propósito, sin excepción: jefatura puede
   // CONSULTAR el historial de su equipo (ver PREFIJOS_LECTURA_JEFATURA) pero
   // nunca registrar ni editar una incapacidad — no es una decisión de la
@@ -558,7 +590,7 @@ async function filtrarFilasPorEquipo(filas, propiedad, usuario) {
 // y cat_empleado:/cat_puesto: (para poder resolver nombre, puesto y
 // departamento de su propio equipo — nada de contratos, documentos, otros
 // catálogos, etc.).
-const PREFIJOS_LECTURA_JEFATURA = [HORAS_EXTRA_PREFIX, SOLICITUD_AUSENCIA_PREFIX, INCAPACIDAD_PREFIX, EMPLEADO_PREFIX, PUESTO_PREFIX, HORARIO_PREFIX, LUGAR_TRABAJO_PREFIX, HORARIO_ASIGNADO_PREFIX, BOTE_PREFIX, RUTA_BOTE_PREFIX, MAQUINA_PREFIX, CAPITAN_EXTRA_PREFIX, BITACORA_BOTE_PREFIX, BITACORA_REBOTE_PREFIX, BITACORA_MAQUINARIA_PREFIX, BITACORA_INGRESO_COMBUSTIBLE_PREFIX, BITACORA_MAQUINARIA_OTROS_PREFIX, BITACORA_OBS_DIARIA_PREFIX, BITACORA_OBS_REBOTE_PREFIX];
+const PREFIJOS_LECTURA_JEFATURA = [HORAS_EXTRA_PREFIX, SOLICITUD_AUSENCIA_PREFIX, CORRECCION_HORAS_EXTRA_PREFIX, CORRECCION_SOLICITUD_PREFIX, INCAPACIDAD_PREFIX, EMPLEADO_PREFIX, PUESTO_PREFIX, HORARIO_PREFIX, LUGAR_TRABAJO_PREFIX, HORARIO_ASIGNADO_PREFIX, BOTE_PREFIX, RUTA_BOTE_PREFIX, MAQUINA_PREFIX, CAPITAN_EXTRA_PREFIX, BITACORA_BOTE_PREFIX, BITACORA_REBOTE_PREFIX, BITACORA_MAQUINARIA_PREFIX, BITACORA_INGRESO_COMBUSTIBLE_PREFIX, BITACORA_MAQUINARIA_OTROS_PREFIX, BITACORA_OBS_DIARIA_PREFIX, BITACORA_OBS_REBOTE_PREFIX];
 
 // Un "empleado" (portal de autoservicio) no tiene "página de RH" tampoco —
 // solo su propio expediente (cat_empleado:<su clave>, exacta, nunca la lista
@@ -692,7 +724,7 @@ router.get("/", async (req, res, next) => {
     // nombre de gente de otros departamentos no aparezca ni siquiera en
     // pantallas que solo listan empleados, como el calendario de Días Libres.
     const filtrarPorEquipo = req.usuario.rol === "jefatura" &&
-      (prefijo.startsWith(HORAS_EXTRA_PREFIX) || prefijo.startsWith(SOLICITUD_AUSENCIA_PREFIX) || prefijo.startsWith(INCAPACIDAD_PREFIX) || prefijo.startsWith(EMPLEADO_PREFIX) || prefijo.startsWith(HORARIO_PREFIX) || prefijo.startsWith(LUGAR_TRABAJO_PREFIX) || prefijo.startsWith(HORARIO_ASIGNADO_PREFIX) || prefijo.startsWith(BOTE_PREFIX) || prefijo.startsWith(RUTA_BOTE_PREFIX) || prefijo.startsWith(MAQUINA_PREFIX) || prefijo.startsWith(CAPITAN_EXTRA_PREFIX) || prefijo.startsWith(BITACORA_BOTE_PREFIX) || prefijo.startsWith(BITACORA_REBOTE_PREFIX) || prefijo.startsWith(BITACORA_MAQUINARIA_PREFIX) || prefijo.startsWith(BITACORA_INGRESO_COMBUSTIBLE_PREFIX) || prefijo.startsWith(BITACORA_MAQUINARIA_OTROS_PREFIX) || prefijo.startsWith(BITACORA_OBS_DIARIA_PREFIX) || prefijo.startsWith(BITACORA_OBS_REBOTE_PREFIX));
+      (prefijo.startsWith(HORAS_EXTRA_PREFIX) || prefijo.startsWith(SOLICITUD_AUSENCIA_PREFIX) || prefijo.startsWith(CORRECCION_HORAS_EXTRA_PREFIX) || prefijo.startsWith(CORRECCION_SOLICITUD_PREFIX) || prefijo.startsWith(INCAPACIDAD_PREFIX) || prefijo.startsWith(EMPLEADO_PREFIX) || prefijo.startsWith(HORARIO_PREFIX) || prefijo.startsWith(LUGAR_TRABAJO_PREFIX) || prefijo.startsWith(HORARIO_ASIGNADO_PREFIX) || prefijo.startsWith(BOTE_PREFIX) || prefijo.startsWith(RUTA_BOTE_PREFIX) || prefijo.startsWith(MAQUINA_PREFIX) || prefijo.startsWith(CAPITAN_EXTRA_PREFIX) || prefijo.startsWith(BITACORA_BOTE_PREFIX) || prefijo.startsWith(BITACORA_REBOTE_PREFIX) || prefijo.startsWith(BITACORA_MAQUINARIA_PREFIX) || prefijo.startsWith(BITACORA_INGRESO_COMBUSTIBLE_PREFIX) || prefijo.startsWith(BITACORA_MAQUINARIA_OTROS_PREFIX) || prefijo.startsWith(BITACORA_OBS_DIARIA_PREFIX) || prefijo.startsWith(BITACORA_OBS_REBOTE_PREFIX));
     // Un empleado solo ve sus propias filas — nunca las de un compañero,
     // aunque pida el mismo prefijo que vería un master/gerente.
     const filtrarPropias = req.usuario.rol === "empleado" &&
@@ -757,6 +789,14 @@ router.get("/:clave(*)", async (req, res, next) => {
       if (!enSuEquipo) return res.status(403).json({ error: "Ese registro no es de tu equipo.", codigo: "sin_permiso" });
     }
     if (req.usuario.rol === "jefatura" && clave.startsWith(SOLICITUD_AUSENCIA_PREFIX)) {
+      const enSuEquipo = await solicitudPerteneceAEquipo(propiedad, clave, req.usuario.puesto, req.usuario.cedula);
+      if (!enSuEquipo) return res.status(403).json({ error: "Ese registro no es de tu equipo.", codigo: "sin_permiso" });
+    }
+    if (req.usuario.rol === "jefatura" && clave.startsWith(CORRECCION_HORAS_EXTRA_PREFIX)) {
+      const enSuEquipo = await horaExtraPerteneceAEquipo(propiedad, clave, req.usuario.puesto, req.usuario.cedula);
+      if (!enSuEquipo) return res.status(403).json({ error: "Ese registro no es de tu equipo.", codigo: "sin_permiso" });
+    }
+    if (req.usuario.rol === "jefatura" && clave.startsWith(CORRECCION_SOLICITUD_PREFIX)) {
       const enSuEquipo = await solicitudPerteneceAEquipo(propiedad, clave, req.usuario.puesto, req.usuario.cedula);
       if (!enSuEquipo) return res.status(403).json({ error: "Ese registro no es de tu equipo.", codigo: "sin_permiso" });
     }
