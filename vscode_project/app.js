@@ -194,10 +194,10 @@ async function hacerLoginTrabajador(){
 }
 
 // Muestra/oculta el mini-formulario de "¿Olvidaste tu contraseña?" — ver
-// /api/auth/autorecuperar-clave en rutas-auth.js. Solo sirve para rol=
-// empleado (verifica cédula + fecha de nacimiento de su propia ficha); está
-// pensado para que RRHH no tenga que estar reseteando claves a mano por cada
-// olvido.
+// /api/auth/autorecuperar-clave en rutas-auth.js. Sirve para empleado,
+// jefatura, gerente y master (verifica cédula + fecha de nacimiento de su
+// propia ficha); está pensado para que nadie dependa de otra persona con
+// permisos cada vez que se le olvida la clave.
 function mostrarFormOlvideClave(){
   const panel = document.getElementById("olvide-clave-form");
   if (!panel) return;

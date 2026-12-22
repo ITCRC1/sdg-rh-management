@@ -93,15 +93,22 @@ router.post("/login", async (req, res, next) => {
 });
 
 // --------------------------------------------------------------------------
-// POST /api/auth/autorecuperar-clave — el propio empleado se resetea la
-// clave SOLO (sin pasar por RRHH), verificando identidad con dos datos de su
-// propia ficha que no son públicos: cédula y fecha de nacimiento. Pensado
-// para que RRHH no tenga que estar reseteando manualmente cada olvido.
+// POST /api/auth/autorecuperar-clave — la propia persona se resetea la
+// clave SOLA (sin pasar por otro humano), verificando identidad con dos
+// datos de su propia ficha que no son públicos: cédula y fecha de
+// nacimiento. Pensado para que RRHH/un master no tenga que estar reseteando
+// manualmente cada olvido — sobre todo para jefatura/gerente, que entran
+// cada tanto (a aprobar algo) y para cuando vuelven ya se olvidaron la clave.
 //
 // Deliberadamente NO revela, ante un dato que no coincide, cuál de los tres
 // (usuario/cédula/fecha) fue el que falló — mismo criterio que /login.
-// Nunca aplica a master/gerente/jefatura/consultor (rol='empleado' nomás):
-// esos siguen pidiéndole el reseteo a otro humano con permisos, a propósito.
+// Aplica a empleado, jefatura, gerente y master (consultor queda afuera a
+// propósito: esas cuentas son pocas y de perfil técnico, no les hace falta).
+// Para rol=empleado el expediente ya está vinculado (usuarios.empleado_clave,
+// ver asegurarCuentaEmpleado); para los otros tres roles no hay ese vínculo
+// guardado, así que se resuelve por cédula contra cat_empleado — mismo
+// criterio que /mi-informacion (gerente/jefatura: dentro de su propia
+// propiedad; master: cualquiera, puede trabajar con todas).
 // --------------------------------------------------------------------------
 router.post("/autorecuperar-clave", async (req, res, next) => {
   const email = String(req.body?.usuario || "").trim().toLowerCase();
@@ -109,7 +116,7 @@ router.post("/autorecuperar-clave", async (req, res, next) => {
   const fechaInput = String(req.body?.fechaNacimiento || "").trim(); // "AAAA-MM-DD"
   const ip = A.ipDe(req);
   const ua = req.headers["user-agent"];
-  const generico = "No encontramos una cuenta de empleado con esos datos. Revisa el usuario, la cédula y la fecha de nacimiento.";
+  const generico = "No encontramos una cuenta con esos datos. Revisa el usuario, la cédula y la fecha de nacimiento.";
 
   try {
     if (!email || !cedulaInput || !fechaInput) {
@@ -117,19 +124,56 @@ router.post("/autorecuperar-clave", async (req, res, next) => {
     }
 
     const { rows } = await query(
-      `SELECT id, email, propiedad_id, empleado_clave, activo FROM usuarios
-        WHERE lower(email) = $1 AND rol = 'empleado'`,
+      `SELECT id, email, propiedad_id, empleado_clave, activo, rol, cedula FROM usuarios
+        WHERE lower(email) = $1 AND rol IN ('empleado', 'jefatura', 'gerente', 'master')`,
       [email]
     );
     const u = rows[0];
-    if (!u || !u.activo || !u.empleado_clave) {
+    if (!u || !u.activo) {
       await A.registrarAcceso({ email, evento: "clave_olvidada", exito: false, detalle: "cuenta inexistente o inactiva", ip, userAgent: ua });
+      return res.status(401).json({ error: generico });
+    }
+
+    let empleadoClave = u.empleado_clave;
+    let propiedadFicha = u.propiedad_id;
+
+    if (u.rol !== "empleado") {
+      const cedulaCuenta = String(u.cedula || "").replace(/\D/g, "");
+      if (!cedulaCuenta || cedulaCuenta !== cedulaInput) {
+        await A.marcarIntentoFallido(u.id);
+        await A.registrarAcceso({ email, usuarioId: u.id, evento: "clave_olvidada", exito: false, detalle: "cédula no coincide", ip, userAgent: ua });
+        return res.status(401).json({ error: generico });
+      }
+      const params = [cedulaInput];
+      let filtroPropiedad = "";
+      if (u.rol !== "master") {
+        params.push(u.propiedad_id);
+        filtroPropiedad = "AND propiedad_id = $2";
+      }
+      const ficha = await query(
+        `SELECT clave, propiedad_id FROM documentos
+          WHERE tipo = 'cat_empleado' AND eliminado_en IS NULL
+            AND regexp_replace(valor_json->>'IDENTIFICACION_EMP', '\\D', '', 'g') = $1
+            ${filtroPropiedad}
+          LIMIT 1`,
+        params
+      );
+      if (!ficha.rows[0]) {
+        await A.registrarAcceso({ email, usuarioId: u.id, evento: "clave_olvidada", exito: false, detalle: "sin expediente vinculado", ip, userAgent: ua });
+        return res.status(401).json({ error: generico });
+      }
+      empleadoClave = ficha.rows[0].clave;
+      propiedadFicha = ficha.rows[0].propiedad_id;
+    }
+
+    if (!empleadoClave) {
+      await A.registrarAcceso({ email, usuarioId: u.id, evento: "clave_olvidada", exito: false, detalle: "cuenta sin expediente vinculado", ip, userAgent: ua });
       return res.status(401).json({ error: generico });
     }
 
     const emp = await query(
       "SELECT valor FROM documentos WHERE propiedad_id = $1 AND clave = $2 AND eliminado_en IS NULL",
-      [u.propiedad_id, u.empleado_clave]
+      [propiedadFicha, empleadoClave]
     );
     let datos = {};
     try {
