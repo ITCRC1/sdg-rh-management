@@ -158,7 +158,8 @@ async function correrSincronizacionReloj() {
     if (r.configurado && !r.saltado && ((r.creadas || 0) > 0 || (r.actualizadas || 0) > 0)) {
       console.log(
         `Reloj marcador → Horas extra: ${r.desde} a ${r.hasta} — ` +
-          `${r.creadas || 0} creado(s), ${r.actualizadas || 0} actualizado(s), ${r.omitidas || 0} omitido(s) (ya decididos).`
+          `${r.creadas || 0} creado(s), ${r.actualizadas || 0} actualizado(s), ${r.omitidas || 0} omitido(s) (ya decididos)` +
+          `${r.reabiertas ? `, ${r.reabiertas} reabierto(s) a Pendientes por marca nueva` : ""}.`
       );
     }
   } catch (e) {

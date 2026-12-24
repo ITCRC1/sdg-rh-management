@@ -321,11 +321,13 @@ async function guardarDocumento(clave, valorObjeto) {
 
 // --------------------------------------------------------------------------
 // Réplica del primer tramo de relojConstruirVista/relojArmarDia (app.js):
-// marcas del reloj + manuales no duplicadas, sin las anuladas, dedupe de
-// repetidas a menos de 5 minutos — el resultado ("usadas") es exactamente lo
-// mismo que ve la jefatura en pantalla y lo que manda relojEnviarAHorasExtras.
+// marcas del reloj + manuales no duplicadas, sin las anuladas, agrupadas por
+// empleado ya resuelto (no por código crudo) y con dedupe de repetidas a
+// menos de 5 minutos sobre esa línea de tiempo ya mezclada — mismo criterio
+// que relojEnviarAHorasExtras (app.js) usa al enviar, aunque la pantalla de
+// jefatura siga mostrando una tarjeta por código crudo (eso es solo vista).
 // --------------------------------------------------------------------------
-function marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hasta) {
+function marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hasta, fichasDe) {
   const clavesReloj = new Set();
   const todas = [];
   marcasReloj.forEach((m) => {
@@ -346,9 +348,27 @@ function marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hast
     porCodigo[m.codigo].marcas.push(m);
   });
 
-  const usadasPorCodigo = {}; // codigo -> [{codigo, nombre, fecha, ts}]
+  // Agrupa por EMPLEADO YA RESUELTO (no por código crudo) antes de aplicar la
+  // ventana de duplicados y de emparejar entrada/salida: una persona puede
+  // tener más de un código de reloj (badge repuesto, reinscripción, etc.) —
+  // sin esto, cada código se deduplicaba y emparejaba por separado, lo que
+  // partía un turno en dos (si la entrada quedó en un código y la salida en
+  // otro) o lo duplicaba (si el mismo turno físico se leyó dos veces, una por
+  // código, y la ventana de 5 minutos nunca las veía juntas para descartar la
+  // repetida). Quien no tiene ficha sigue agrupado por su propio código
+  // crudo, como antes — no hay con quién mezclarlo con seguridad.
+  const porGrupo = {};
   Object.values(porCodigo).forEach((p) => {
-    const validas = p.marcas.filter((m) => !anuladas.has(relojClaveMarca(m.codigo, m.ts)));
+    const ficha = fichasDe(p.codigo, p.nombreReloj);
+    const grupoKey = ficha ? "emp:" + ficha.key : "cod:" + p.codigo;
+    if (!porGrupo[grupoKey]) porGrupo[grupoKey] = { codigos: [], nombreReloj: p.nombreReloj, marcas: [], ficha };
+    porGrupo[grupoKey].codigos.push(p.codigo);
+    porGrupo[grupoKey].marcas.push(...p.marcas);
+  });
+
+  const usadasPorCodigo = {}; // código(s) real(es), unidos con "+" si hubo más de uno -> { nombreReloj, usadas, ficha }
+  Object.values(porGrupo).forEach((p) => {
+    const validas = p.marcas.filter((m) => !anuladas.has(relojClaveMarca(m.codigo, m.ts))).sort((a, b) => a.ts - b.ts);
     const minutoDe = (m) => Math.floor(m.ts / 60000);
     const usadas = [];
     let ultima = null;
@@ -357,7 +377,12 @@ function marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hast
       usadas.push(m);
       ultima = minutoDe(m);
     });
-    usadasPorCodigo[p.codigo] = { nombreReloj: p.nombreReloj, usadas };
+    // Código "canónico" para mostrar/guardar: los códigos crudos que de
+    // verdad aportaron marcas a este grupo, unidos — así el registro sigue
+    // siendo legible (código(s) real(es) del reloj) en vez de una clave
+    // interna, y queda constancia de que hubo más de uno.
+    const codigoCanonico = Array.from(new Set(p.codigos)).join("+");
+    usadasPorCodigo[codigoCanonico] = { nombreReloj: p.nombreReloj, usadas, ficha: p.ficha };
   });
   return usadasPorCodigo;
 }
@@ -527,7 +552,7 @@ function agruparFilasPorEmpleadoYFecha(filas, porKey) {
 }
 
 async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSaleAprobados) {
-  let creadas = 0, actualizadas = 0, omitidas = 0, sinMatch = 0, confianzaOmitidos = 0;
+  let creadas = 0, actualizadas = 0, omitidas = 0, sinMatch = 0, confianzaOmitidos = 0, reabiertas = 0;
   diasSaleAprobados = diasSaleAprobados || new Set();
 
   for (const { key, fila } of agruparFilasPorEmpleadoYFecha(filas, porKey)) {
@@ -569,29 +594,69 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       : null;
 
     const existente = await obtenerDocumento(key);
-    // Réplica exacta del aviso de guardarFilasHorasExtra (app.js): un
-    // registro ya decidido no se toca, pero si el reloj ya trae marcas
-    // reales distintas a las que se usaron para decidir (típico de un turno
-    // quebrado completado a mano con una sola marca, antes de que llegaran
-    // las que faltaban), se prende un aviso sin pisar ESTADO/HORAS_EXTRA.
+    const horasExtraRedondeadas = Math.round(horasExtra * 100) / 100;
+    // Réplica exacta de guardarFilasHorasExtra (app.js): un registro ya
+    // decidido no se toca en silencio, pero si el reloj ya trae marcas reales
+    // distintas a las que se usaron para decidir (típico de un turno quebrado
+    // completado a mano con una sola marca, antes de que llegaran las que
+    // faltaban), algo tiene que pasar. Si el día era "laboral", se reabre
+    // solo a Pendientes con el total recalculado (ver REABIERTO_POR_MARCA_
+    // NUEVA); si era una ausencia (vacaciones/día libre/permiso sin goce/día
+    // de viaje), reabrirlo solo dejaría mal el saldo de esa solicitud, así
+    // que sigue necesitando revisión humana vía el aviso de siempre.
     if (existente && existente.ESTADO !== "pendiente") {
-      omitidas++;
-      if (Array.isArray(marcas) && marcas.length) {
-        const detalleFresco = marcasComoTexto(marcas);
-        const huboCambioReal = normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
-        if (huboCambioReal && existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco) {
+      const huboMarcasFrescas = Array.isArray(marcas) && marcas.length;
+      const detalleFresco = huboMarcasFrescas ? marcasComoTexto(marcas) : "";
+      const huboCambioReal = huboMarcasFrescas && normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
+      const esDiaDeAusenciaDecidido = !!existente.TIPO_DIA && existente.TIPO_DIA !== "laboral";
+
+      if (huboCambioReal && esDiaDeAusenciaDecidido) {
+        omitidas++;
+        if (existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco) {
           try {
             existente.ALERTA_MARCAS_NUEVAS = true;
             existente.ALERTA_MARCAS_NUEVAS_DETALLE = detalleFresco;
             existente.ALERTA_MARCAS_NUEVAS_EN = new Date().toISOString();
             // Marcas crudas (no solo el texto) para poder reclasificar el día
-            // de un clic si resulta que sí se trabajó — réplica de
-            // guardarFilasHorasExtra (app.js), antes faltaba acá.
+            // de un clic si resulta que sí se trabajó.
             existente.ALERTA_MARCAS_NUEVAS_MARCAS = marcas;
             await guardarDocumento(key, existente);
           } catch (e) { /* no crítico: se reintenta en la próxima corrida */ }
         }
+        continue;
       }
+
+      if (huboCambioReal) {
+        reabiertas++;
+        const reabierto = {
+          CODIGO_ARCHIVO: fila.CODIGO,
+          NOMBRE_ARCHIVO: fila.NOMBRE,
+          CEDULA: "",
+          EMPLEADO_KEY: empleado ? empleado.key : null,
+          FECHA: fila.FECHA,
+          HORAS_EXTRA: horasExtraRedondeadas,
+          HORAS_EXTRA_SISTEMA: horasExtraRedondeadas,
+          MARCAS: marcas,
+          INCOMPLETO: incompleto,
+          MARCA_SUELTA: marcaSuelta,
+          AUTOCOMPLETADO: false,
+          TIPO_DIA: incompleto ? null : "laboral",
+          ESTADO: "pendiente",
+          ORIGEN_ARCHIVO: nombreArchivo,
+          IMPORTADO_EN: new Date().toISOString(),
+          // Deja constancia de qué había antes de reabrirse solo, para quien
+          // lo revise en Pendientes (ver bloqueReabierto en app.js).
+          REABIERTO_POR_MARCA_NUEVA: true,
+          REABIERTO_EN: new Date().toISOString(),
+          REABIERTO_HORAS_ANTERIORES: existente.HORAS_EXTRA || 0,
+          REABIERTO_ESTADO_ANTERIOR: existente.ESTADO,
+        };
+        await guardarDocumento(key, reabierto);
+        actualizadas++;
+        continue;
+      }
+
+      omitidas++;
       continue;
     }
 
@@ -601,11 +666,11 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       CEDULA: "",
       EMPLEADO_KEY: empleado ? empleado.key : null,
       FECHA: fila.FECHA,
-      HORAS_EXTRA: Math.round(horasExtra * 100) / 100,
+      HORAS_EXTRA: horasExtraRedondeadas,
       // Réplica exacta de HORAS_EXTRA_SISTEMA en guardarFilasHorasExtra
       // (app.js) — valor calculado al sincronizar, sin tocar nunca después,
       // para saber si jefatura/gerencia subieron o bajaron las horas a mano.
-      HORAS_EXTRA_SISTEMA: Math.round(horasExtra * 100) / 100,
+      HORAS_EXTRA_SISTEMA: horasExtraRedondeadas,
       MARCAS: marcas,
       INCOMPLETO: incompleto,
       MARCA_SUELTA: marcaSuelta,
@@ -634,7 +699,7 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
     else creadas++;
   }
 
-  return { creadas, actualizadas, omitidas, sinMatch, confianzaOmitidos };
+  return { creadas, actualizadas, omitidas, reabiertas, sinMatch, confianzaOmitidos };
 }
 
 // --------------------------------------------------------------------------
@@ -732,8 +797,8 @@ async function sincronizarRango(desde, hasta) {
   anulacionesDocs.forEach((d) => { anulaciones[relojClaveMarca(d.valor.CODIGO, d.valor.TS)] = d.valor; });
   const manuales = manualesDocs.map((d) => d.valor);
 
-  const usadasPorCodigo = marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hasta);
   const fichasDe = construirIndiceFichas(empleados);
+  const usadasPorCodigo = marcasUsadasPorEmpleado(marcasReloj, anulaciones, manuales, desde, hasta, fichasDe);
 
   const eventos = [];
   Object.entries(usadasPorCodigo).forEach(([codigo, info]) => {
@@ -761,8 +826,11 @@ async function sincronizarRango(desde, hasta) {
   // fila (si sigue sin la marca que falta) se procesa como INCOMPLETO normal.
   const hoyCR = fechaCRDeAhora(0);
   const filas = filasSinFiltrar.filter((f) => !(f.FECHA === hoyCR && f.INCOMPLETO));
+  // La ficha ya se resolvió DENTRO de marcasUsadasPorEmpleado (antes de
+  // emparejar entrada/salida, ver comentario ahí) — acá solo se lee, no hace
+  // falta volver a llamar fichasDe.
   filas.forEach((f) => {
-    const ficha = fichasDe(f.CODIGO, (usadasPorCodigo[f.CODIGO] || {}).nombreReloj);
+    const ficha = (usadasPorCodigo[f.CODIGO] || {}).ficha || null;
     f.FICHA_RELOJ = ficha ? ficha.key : "";
   });
 

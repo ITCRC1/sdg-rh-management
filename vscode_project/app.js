@@ -11111,7 +11111,7 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
     }
   }
 
-  let creadas = 0, actualizadas = 0, sinMatch = 0, omitidas = 0;
+  let creadas = 0, actualizadas = 0, sinMatch = 0, omitidas = 0, reabiertas = 0;
   // Reimportar un archivo que se traslapa en fechas con uno anterior puede
   // pisar las horas de un día que seguía "pendiente" sin que nadie lo note
   // (el registro se sobrescribe abajo — eso es intencional, para poder
@@ -11212,20 +11212,32 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
       existente = r && r.value ? JSON.parse(r.value) : null;
     }catch(e){ /* no existía todavía */ }
 
-    // Un registro ya aprobado o rechazado no se vuelve a tocar con una
-    // reimportación — la decisión ya se tomó, aunque el archivo cambie. Pero
-    // si el archivo/reloj trae marcas reales distintas a las que se usaron
-    // para decidir (ej. un turno quebrado que se completó a mano con una
-    // sola marca, y después el reloj registró las que faltaban — ver caso
-    // reportado de ABARCA GARRO ISIDRO ORLANDO), eso no debe quedar en
-    // silencio: se prende un aviso en el registro ya decidido, sin tocar su
-    // ESTADO/HORAS_EXTRA, para que jefatura/gerencia lo revise a mano.
+    const horasExtraRedondeadas = Math.round(horasExtraFinal * 100) / 100;
+
+    // Un registro ya aprobado o rechazado no se vuelve a tocar en silencio
+    // con una reimportación — pero si el archivo/reloj trae marcas reales
+    // distintas a las que se usaron para decidir (ej. un turno quebrado que
+    // se completó a mano con una sola marca, y después el reloj registró las
+    // que faltaban — ver caso reportado de ABARCA GARRO ISIDRO ORLANDO), algo
+    // tiene que pasar. Si el día estaba marcado como "laboral" (la inmensa
+    // mayoría de los casos), se reabre solo: vuelve a Pendientes con el total
+    // recalculado y un aviso de "nuevo total" — antes esto solo prendía
+    // ALERTA_MARCAS_NUEVAS para que alguien lo revisara y lo descartara a
+    // mano, y el aviso seguía reapareciendo cada corrida aunque ya se hubiera
+    // descartado. Si en cambio el día se decidió como vacaciones/día libre/
+    // permiso sin goce/día de viaje, reabrirlo solo sería peligroso: el saldo
+    // de esa solicitud ya se descontó aparte (ver guardarCorreccionSolicitud
+    // / "✅ Días libres y vacaciones otorgados"), así que para ese caso puntual
+    // se mantiene el aviso de siempre, que necesita "🔁 Reclasificar" a mano.
     if (existente && existente.ESTADO !== "pendiente"){
-      omitidas++;
-      if (Array.isArray(info.MARCAS) && info.MARCAS.length){
-        const detalleFresco = marcasComoTexto(info.MARCAS);
-        const huboCambioReal = normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
-        if (huboCambioReal && existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco){
+      const huboMarcasFrescas = Array.isArray(info.MARCAS) && info.MARCAS.length;
+      const detalleFresco = huboMarcasFrescas ? marcasComoTexto(info.MARCAS) : "";
+      const huboCambioReal = huboMarcasFrescas && normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
+      const esDiaDeAusenciaDecidido = !!existente.TIPO_DIA && existente.TIPO_DIA !== "laboral";
+
+      if (huboCambioReal && esDiaDeAusenciaDecidido){
+        omitidas++;
+        if (existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco){
           try{
             existente.ALERTA_MARCAS_NUEVAS = true;
             existente.ALERTA_MARCAS_NUEVAS_DETALLE = detalleFresco;
@@ -11237,11 +11249,43 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
             await window.storage.set(key, JSON.stringify(existente), false);
           }catch(e){ /* no crítico: se reintenta en la próxima sincronización */ }
         }
+        continue;
       }
+
+      if (huboCambioReal){
+        reabiertas++;
+        const value = {
+          CODIGO_ARCHIVO: info.CODIGO_ARCHIVO,
+          NOMBRE_ARCHIVO: info.NOMBRE_ARCHIVO,
+          CEDULA: info.CEDULA,
+          EMPLEADO_KEY: info.EMPLEADO_KEY,
+          FECHA: info.FECHA,
+          HORAS_EXTRA: horasExtraRedondeadas,
+          HORAS_EXTRA_SISTEMA: horasExtraRedondeadas,
+          MARCAS: info.MARCAS,
+          INCOMPLETO: info.INCOMPLETO,
+          MARCA_SUELTA: info.MARCA_SUELTA,
+          AUTOCOMPLETADO: info.AUTOCOMPLETADO || false,
+          TIPO_DIA: info.INCOMPLETO ? null : "laboral",
+          ESTADO: "pendiente",
+          ORIGEN_ARCHIVO: nombreArchivo,
+          IMPORTADO_EN: new Date().toISOString(),
+          // Deja constancia de qué había antes de reabrirse solo, para quien
+          // lo revise en Pendientes (ver bloqueReabierto en renderFilaHorasExtra).
+          REABIERTO_POR_MARCA_NUEVA: true,
+          REABIERTO_EN: new Date().toISOString(),
+          REABIERTO_HORAS_ANTERIORES: existente.HORAS_EXTRA || 0,
+          REABIERTO_ESTADO_ANTERIOR: existente.ESTADO,
+        };
+        await window.storage.set(key, JSON.stringify(value), false);
+        actualizadas++;
+        continue;
+      }
+
+      omitidas++;
       continue;
     }
 
-    const horasExtraRedondeadas = Math.round(horasExtraFinal * 100) / 100;
     if (existente && existente.ESTADO === "pendiente" && (existente.HORAS_EXTRA || 0) !== horasExtraRedondeadas){
       cambiosDeHoras.push({
         nombre: (info.EMPLEADO && nombreCompletoEmpleado(info.EMPLEADO)) || info.NOMBRE_ARCHIVO || info.IDENT_RAW,
@@ -11293,7 +11337,7 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
 
   const { ausencias: ausenciasDetectadas, diasSalida: diasSalidaSinMarcaDetectados } = await detectarAusenciasDelArchivo(acumulado, nombreArchivo, diasSaleAprobados);
 
-  return { creadas, actualizadas, sinMatch, omitidas, sinIdentificar, ausenciasDetectadas, diasSalidaSinMarcaDetectados, cols, cambiosDeHoras, confianzaOmitidos };
+  return { creadas, actualizadas, sinMatch, omitidas, reabiertas, sinIdentificar, ausenciasDetectadas, diasSalidaSinMarcaDetectados, cols, cambiosDeHoras, confianzaOmitidos };
 }
 
 async function importarHorasExtraArchivo(inputEl){
@@ -11365,6 +11409,7 @@ function mensajeResultadoHorasExtra(r, turnosSinMarcar, sinPar, desdeReloj){
     if (r.diasSalidaSinMarcaDetectados) msg += ` ${r.diasSalidaSinMarcaDetectados} día(s) de salida (antes de una ausencia ya aprobada) sin ninguna marca se marcaron como día laboral pendiente, no como ausencia.`;
     if (r.sinMatch) msg += ` ${r.sinMatch} fila(s) sin empleado identificado por número/nombre — revísalas en "Sin identificar".`;
     if (r.omitidas) msg += ` ${r.omitidas} fila(s) omitida(s) porque ya tenían una decisión (aprobada/rechazada).`;
+    if (r.reabiertas) msg += ` ⚠️ ${r.reabiertas} día(s) ya decidido(s) tenían marcas nuevas del reloj y volvieron a "Pendientes" con el total recalculado — revísalos.`;
     if (r.sinIdentificar) msg += ` ${r.sinIdentificar} fila(s) ignorada(s) por no traer número de empleado, nombre ni cédula.`;
     if (r.confianzaOmitidos) msg += ` ${r.confianzaOmitidos} día(s) de puesto(s) de confianza se ignoraron — no marcan asistencia ni generan horas extra.`;
     if (r.cambiosDeHoras && r.cambiosDeHoras.length){
@@ -12648,9 +12693,47 @@ async function relojEnviarAHorasExtras(){
   }
   const seleccionadas = v.personas.filter(p => relojCtx.seleccionados && relojCtx.seleccionados.has(p.codigo));
   if (!seleccionadas.length){ statusMsg("Marcá al menos una persona (checkbox de su tarjeta, o 'Seleccionar todos') antes de enviar.", false); return; }
+  // Una misma persona puede tener más de un código en el reloj (ver "número
+  // ambiguo" al importar) — si un mismo turno real queda partido entre dos
+  // códigos (una marca en cada uno), emparejar por código por separado deja
+  // ambas mitades como "marca suelta" en vez de un turno completo, y si en
+  // cambio el mismo turno se duplicó en los dos códigos, se cuenta doble.
+  // Por eso acá se junta TODO lo de una misma persona resuelta en una sola
+  // línea de tiempo (de-duplicada igual que por código, ventana de
+  // RELOJ_VENTANA_DUPLICADO_MIN) ANTES de emparejar entrada/salida — a quien
+  // no tiene ficha (sinFicha) no hay con qué fusionar, así que se deja tal
+  // cual por código.
+  const porEmpleadoResuelto = {};
+  const sinFichaCards = [];
+  seleccionadas.forEach(p => {
+    if (p.ficha) (porEmpleadoResuelto[p.ficha.key] = porEmpleadoResuelto[p.ficha.key] || []).push(p);
+    else sinFichaCards.push(p);
+  });
   const eventos = [];
-  seleccionadas.forEach(p => p.dias.forEach(d => d.usadas.forEach(m => {
-    eventos.push({ codigo: m.codigo, nombre: m.nombre, fecha: m.fecha, ts: Math.floor(m.ts / 60000) * 60000 });
+  const fichaPorCodigo = {};
+  Object.values(porEmpleadoResuelto).forEach(cards => {
+    const marcas = [];
+    cards.forEach(p => p.dias.forEach(d => d.usadas.forEach(m => marcas.push(m))));
+    marcas.sort((a, b) => a.ts - b.ts);
+    const minutoDe = m => Math.floor(m.ts / 60000);
+    const usadas = [];
+    let ultima = null;
+    marcas.forEach(m => {
+      if (ultima !== null && minutoDe(m) - ultima < RELOJ_VENTANA_DUPLICADO_MIN) return;
+      usadas.push(m);
+      ultima = minutoDe(m);
+    });
+    // Código "combinado" (ej. "9802+9803") solo para mostrar cuál(es) código(s)
+    // real(es) aportaron marcas a este turno — FICHA_RELOJ abajo es lo que de
+    // verdad decide a quién se le asigna en Horas extras.
+    const codigo = Array.from(new Set(cards.map(p => p.codigo))).join("+");
+    fichaPorCodigo[codigo] = cards[0].ficha.key;
+    usadas.forEach(m => {
+      eventos.push({ codigo, nombre: m.nombre, fecha: m.fecha, ts: Math.floor(m.ts / 60000) * 60000 });
+    });
+  });
+  sinFichaCards.forEach(p => p.dias.forEach(d => d.usadas.forEach(m => {
+    eventos.push({ codigo: p.codigo, nombre: m.nombre, fecha: m.fecha, ts: Math.floor(m.ts / 60000) * 60000 });
   })));
   if (!eventos.length){ statusMsg("No hay marcas válidas en ese rango para quien está seleccionado.", false); return; }
   const incompletos = seleccionadas.reduce((s, p) => s + p.dias.filter(d => !d.completo).length, 0);
@@ -12675,9 +12758,8 @@ async function relojEnviarAHorasExtras(){
     // falta saber de antemano la modalidad de jornada de cada persona.
     const { filas, sinPar, turnosSinMarcar } = filasDesdeEventosMarcacion(eventos);
     // Cada fila lleva la ficha que resolvió el reporte, para que Horas extras
-    // asigne exactamente a quien ve la persona en pantalla.
-    const fichaPorCodigo = {};
-    seleccionadas.forEach(p => { fichaPorCodigo[p.codigo] = p.ficha ? p.ficha.key : ""; });
+    // asigne exactamente a quien ve la persona en pantalla — fichaPorCodigo ya
+    // quedó armado arriba (claves de código combinado para quien tiene ficha).
     filas.forEach(f => { f.FICHA_RELOJ = fichaPorCodigo[f.CODIGO] || ""; });
     const r = await guardarFilasHorasExtra(filas, `Reloj marcador ${relojCtx.desde} a ${relojCtx.hasta}`);
     // El reloj, a diferencia de una importación de archivo completo, nunca
@@ -13912,11 +13994,15 @@ async function renderHorasExtrasPanel(){
     const aprobadasJefatura = registros.filter(r => r.ESTADO === "aprobada_jefatura" && coincideNombreHorasExtra(r));
     const aprobadas = registros.filter(r => r.ESTADO === "aprobada" && enRangoHorasExtra(r.FECHA) && coincideNombreHorasExtra(r));
     const rechazadas = registros.filter(r => r.ESTADO === "rechazada" && enRangoHorasExtra(r.FECHA) && coincideNombreHorasExtra(r));
-    // Días ya decididos (aprobados o rechazados) donde después llegaron
-    // marcas del reloj distintas a las que se usaron para decidir — ver el
-    // aviso en guardarFilasHorasExtra/reloj-sync.js. Sin filtro de rango:
-    // aunque la fecha quede fuera del rango elegido, sigue siendo algo que
-    // alguien tiene que revisar.
+    // Días decididos como vacaciones/día libre/permiso sin goce/día de viaje
+    // donde después llegaron marcas del reloj distintas a las que se usaron
+    // para decidir — ver guardarFilasHorasExtra/reloj-sync.js. Un día
+    // "laboral" con el mismo problema ya NO cae acá: se reabre solo a
+    // Pendientes con el total recalculado (ver REABIERTO_POR_MARCA_NUEVA) —
+    // este aviso quedó solo para el caso de ausencia, que si se reabriera
+    // solo dejaría mal el saldo de la solicitud (vacaciones/días libres) sin
+    // que nadie lo note. Sin filtro de rango: aunque la fecha quede fuera del
+    // rango elegido, sigue siendo algo que alguien tiene que revisar.
     const conAlertaMarcasNuevas = registros.filter(r => r.ALERTA_MARCAS_NUEVAS && coincideNombreHorasExtra(r));
     const horasAprobadasTotal = aprobadas.reduce((s,r) => s + (r.HORAS_EXTRA || 0), 0);
     // Mismo criterio que el aviso de la tarjeta de rango: lo pendiente/por
@@ -14015,7 +14101,7 @@ async function renderHorasExtrasPanel(){
           <div class="kpi-card c-navy" style="cursor:pointer;" onclick="horasExtraFiltro='aprobada_jefatura'; renderHorasExtrasPanel();"><div class="ic">👔</div><div class="val">${aprobadasJefatura.length}</div><div class="lbl">Esperando aprobación de gerencia</div></div>
           <div class="kpi-card c-gold" style="cursor:pointer;" onclick="horasExtraFiltro='aprobada'; renderHorasExtrasPanel();"><div class="ic">✅</div><div class="val">${fmtHorasReloj(horasAprobadasTotal)}</div><div class="lbl">Horas aprobadas (rango elegido)</div></div>
           <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='rechazada'; renderHorasExtrasPanel();"><div class="ic">🚫</div><div class="val">${rechazadas.length}</div><div class="lbl">Rechazadas</div></div>
-          <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='alerta_marcas_nuevas'; renderHorasExtrasPanel();"><div class="ic">⚠️</div><div class="val">${conAlertaMarcasNuevas.length}</div><div class="lbl">Marcas nuevas tras decidir</div></div>
+          <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='alerta_marcas_nuevas'; renderHorasExtrasPanel();"><div class="ic">⚠️</div><div class="val">${conAlertaMarcasNuevas.length}</div><div class="lbl">Marcas nuevas en ausencia decidida</div></div>
         </div>`
       : `<div class="kpi-grid" style="grid-template-columns:repeat(6,1fr);">
           <div class="kpi-card c-warn" style="cursor:pointer;" onclick="horasExtraFiltro='pendiente'; renderHorasExtrasPanel();"><div class="ic">⏳</div><div class="val">${pendientes.length}</div><div class="lbl">Pendientes</div></div>
@@ -14023,7 +14109,7 @@ async function renderHorasExtrasPanel(){
           <div class="kpi-card c-navy" style="cursor:pointer;" onclick="horasExtraFiltro='aprobada_jefatura'; renderHorasExtrasPanel();"><div class="ic">👔</div><div class="val">${aprobadasJefatura.length}</div><div class="lbl">${puedeEditar ? "Por aprobar (tuyo)" : "Por aprobar (gerencia)"}</div></div>
           <div class="kpi-card c-gold" style="cursor:pointer;" onclick="horasExtraFiltro='aprobada'; renderHorasExtrasPanel();"><div class="ic">✅</div><div class="val">${fmtHorasReloj(horasAprobadasTotal)}</div><div class="lbl">Horas aprobadas (rango elegido)</div></div>
           <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='rechazada'; renderHorasExtrasPanel();"><div class="ic">🚫</div><div class="val">${rechazadas.length}</div><div class="lbl">Rechazadas</div></div>
-          <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='alerta_marcas_nuevas'; renderHorasExtrasPanel();"><div class="ic">⚠️</div><div class="val">${conAlertaMarcasNuevas.length}</div><div class="lbl">Marcas nuevas tras decidir</div></div>
+          <div class="kpi-card c-danger" style="cursor:pointer;" onclick="horasExtraFiltro='alerta_marcas_nuevas'; renderHorasExtrasPanel();"><div class="ic">⚠️</div><div class="val">${conAlertaMarcasNuevas.length}</div><div class="lbl">Marcas nuevas en ausencia decidida</div></div>
         </div>`;
 
     // Corcovado ya tiene el Reloj marcador integrado (lee la máquina de
@@ -14058,7 +14144,7 @@ async function renderHorasExtrasPanel(){
       ["aprobada_jefatura", `Aprobación final (${aprobadasJefatura.length})`],
       ["aprobada", `Aprobadas (${aprobadas.length})`],
       ["rechazada", `Rechazadas (${rechazadas.length})`],
-      ["alerta_marcas_nuevas", `⚠️ Marcas nuevas (${conAlertaMarcasNuevas.length})`],
+      ["alerta_marcas_nuevas", `⚠️ Marcas nuevas en ausencia (${conAlertaMarcasNuevas.length})`],
     ];
     if (esJefatura && horasExtraFiltro === "sinmatch") horasExtraFiltro = "pendiente";
     html += `<div class="field" style="margin-bottom:8px; max-width:320px;">
@@ -14207,6 +14293,16 @@ async function renderHorasExtrasPanel(){
             </div>` : ""}
           </div>`
         : "";
+      // Día que ya estaba aprobado/rechazado y se reabrió solo a Pendientes
+      // porque llegó una marca nueva del reloj (ver guardarFilasHorasExtra) —
+      // reemplaza al viejo aviso manual de "Marcas nuevas" para el caso de un
+      // día laboral: ya no hace falta revisarlo aparte, llegó directo acá con
+      // el total recalculado.
+      const bloqueReabierto = r.REABIERTO_POR_MARCA_NUEVA
+        ? `<div style="margin-top:4px; padding:6px 8px; background:#E8F0FE; border:1px solid var(--navy-deep); border-radius:6px; font-size:11px; color:var(--navy-deep);">
+            📬 Llegó un registro nuevo de horas extra del reloj después de ${r.REABIERTO_ESTADO_ANTERIOR === "aprobada" ? "la aprobación final" : (r.REABIERTO_ESTADO_ANTERIOR === "aprobada_jefatura" ? "la aprobación de jefatura" : "el rechazo")} — nuevo total: <b>${fmtHorasReloj(r.HORAS_EXTRA)} h</b> (antes: ${fmtHorasReloj(r.REABIERTO_HORAS_ANTERIORES || 0)} h). Volvió a Pendientes para decidirlo de nuevo.
+          </div>`
+        : "";
       const etiquetaTipo = TIPOS_DIA_HORARIO[tipoDia] ? `${TIPOS_DIA_HORARIO[tipoDia].emoji} ${TIPOS_DIA_HORARIO[tipoDia].label}` : "";
       const infoLinea = (r.ESTADO === "pendiente" && r.INCOMPLETO)
         ? `⚠️ Turno sin marcar — solo se registró: <b>${escapeHtml(mostrarFechaHoraCorta(r.MARCA_SUELTA))}</b>`
@@ -14219,6 +14315,7 @@ async function renderHorasExtrasPanel(){
             <div class="name">${escapeHtml(nombre || r.CEDULA || "(sin nombre)")} — ${fmtFechaSimple(r.FECHA)}${esDeAntesDePagado ? ` <span title="Ya quedó adentro de la planilla pagada hasta ${fmtFechaSimple(ultimoPeriodoPagadoHasta)}" style="font-size:10.5px; font-weight:700; color:#8a6d1f; background:#FFF4E5; border:1px solid #D9A54A; border-radius:4px; padding:1px 6px; margin-left:6px;">💰 Ya pagado</span>` : ""}</div>
             <div class="meta">${infoLinea}</div>
             ${marcasHtml}
+            ${bloqueReabierto}
             ${bloqueAlertaMarcasNuevas}
           </div>
           <div class="actions">${acciones}</div>
