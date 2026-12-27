@@ -11155,6 +11155,17 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
   });
 
   for (const info of Object.values(acumulado)){
+    // Un mismo día puede juntar una fila de turno COMPLETO (par entrada/
+    // salida) con otra de marca SUELTA — ej. un doble scan de 2 minutos
+    // después de la salida real, o una marca de otro código que cayó en la
+    // misma fecha (ver el caso reportado de QUIROS MADRIZ MANUEL JESUS:
+    // 7:40 PM → 4:01 AM ya emparejado, más una suelta de 4:03 AM). Antes,
+    // CUALQUIER fila suelta marcaba INCOMPLETO=true para todo el día aunque
+    // ya hubiera un turno completo acumulado, dejando el día atascado detrás
+    // de "⚠️ Turno sin marcar" sin poder aprobarse. Si ya hay al menos un par
+    // completo, el día NO es incompleto — la marca suelta sobrante se ignora
+    // (no aporta horas, así que no cambia el cálculo).
+    if (info.MARCAS.length){ info.INCOMPLETO = false; info.MARCA_SUELTA = null; }
     // Puesto de confianza: no marca asistencia ni genera horas extra — se
     // omite del archivo de marcación por completo, aunque su código/nombre
     // sí aparezca en alguna fila (ver esEmpleadoConfianza).

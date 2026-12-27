@@ -548,6 +548,14 @@ function agruparFilasPorEmpleadoYFecha(filas, porKey) {
     if (Array.isArray(fila.MARCAS)) acc.MARCAS.push(...fila.MARCAS);
     if (fila.INCOMPLETO) { acc.INCOMPLETO = true; acc.MARCA_SUELTA = fila.MARCA_SUELTA || null; }
   });
+  // Un mismo día puede juntar una fila de turno COMPLETO con otra de marca
+  // SUELTA (doble scan, o una marca de otro código cayendo en la misma
+  // fecha) — réplica exacta del ajuste en guardarFilasHorasExtra (app.js):
+  // si ya hay al menos un par completo acumulado, el día no es incompleto,
+  // aunque alguna fila suelta se haya sumado antes o después en este bucle.
+  Object.values(acumulado).forEach((acc) => {
+    if (acc.MARCAS.length) { acc.INCOMPLETO = false; acc.MARCA_SUELTA = null; }
+  });
   return orden.map((key) => ({ key, fila: acumulado[key] }));
 }
 
