@@ -20634,7 +20634,13 @@ function renderSeccionMiHorarioSemana(asignadosPropios, horarios, lugares, seman
   }
 
   return `<div class="section-card" style="margin-top:10px;"><div class="section-body">
-    <div style="font-weight:700; color:var(--navy-deep); margin-bottom:8px;">🕐 Mi horario de esta semana</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+      <div style="font-weight:700; color:var(--navy-deep);">🕐 Mi horario — semana del ${fmtFechaSimple(semanaDesdeISO)}</div>
+      <div style="display:flex; gap:6px;">
+        ${miHorarioSemanaOffset > 0 ? `<button class="btn" style="padding:3px 9px; font-size:11px;" onclick="cambiarSemanaMiHorario(-1)">← Semana anterior</button>` : ""}
+        <button class="btn" style="padding:3px 9px; font-size:11px;" onclick="cambiarSemanaMiHorario(1)">Semana siguiente →</button>
+      </div>
+    </div>
     <div style="display:flex; flex-wrap:wrap; gap:8px;">
       ${dias.map(d => `<div style="flex:1 1 120px; border:1px solid var(--paper-line); border-radius:6px; padding:6px 8px; text-align:center;${d.libre ? " background:#000;" : ""}">
         <div style="font-size:11px; font-weight:700; color:${d.libre ? "#fff" : "var(--ink-soft)"};">${d.etiquetaDia} ${fmtFechaSimple(d.fechaISO)}</div>
@@ -27576,6 +27582,18 @@ function cambiarMesDiasLibresEmpleado(valor){
   reconstruirMiInformacion();
 }
 
+// Offset en semanas sobre la semana en curso para "Mi horario de esta
+// semana" (0 = esta semana, 1 = la próxima, etc.) — mismo criterio de
+// alcance de sesión que miInfoMesDiasLibres. No se deja ir hacia atrás: acá
+// es solo para ver lo que ya le asignaron a futuro, no un historial (para
+// semanas pasadas ya está Horas extra/Reloj marcador).
+let miHorarioSemanaOffset = 0;
+
+function cambiarSemanaMiHorario(delta){
+  miHorarioSemanaOffset = Math.max(0, miHorarioSemanaOffset + delta);
+  reconstruirMiInformacion();
+}
+
 // Arma el HTML de "mi información" (vacaciones, horas extra, días libres,
 // estimado de liquidación, documentos, incapacidades) para CUALQUIER rol —
 // es el mismo contenido de solo lectura que ya ve un empleado sobre sí
@@ -27662,11 +27680,14 @@ async function construirHtmlMiInformacion(empKey, propiedadOverride, contenedorI
     // "Mi horario de esta semana" — lo que su jefatura le asignó en el
     // módulo Horarios (lugar de trabajo + turno por día). Catálogos y
     // asignaciones son lectura permitida para el propio rol empleado (ver
-    // esClavePropiaDeEmpleado en rutas-datos.js); acá solo se filtra a la
-    // semana en curso y a este empKey puntual.
+    // esClavePropiaDeEmpleado en rutas-datos.js); se filtra a este empKey
+    // puntual y a la semana elegida (miHorarioSemanaOffset — "Semana
+    // siguiente →" para ver lo ya asignado a futuro, igual que gerencia).
     let miHorarioSemanaHtml = "";
     try{
-      const semanaDesdeISO = isoDeFechaLocal(lunesDeLaSemana(new Date()));
+      const lunesMiHorario = lunesDeLaSemana(new Date());
+      lunesMiHorario.setDate(lunesMiHorario.getDate() + miHorarioSemanaOffset * 7);
+      const semanaDesdeISO = isoDeFechaLocal(lunesMiHorario);
       const [horariosMi, lugaresMi, asignadosMi] = await Promise.all([
         listarHorarios(propiedadOverride),
         listarLugaresTrabajo(propiedadOverride),
