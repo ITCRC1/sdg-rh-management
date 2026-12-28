@@ -701,6 +701,19 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       valor.APROBADO_POR = "Sistema (día de salida)";
       valor.FECHA_DECISION = new Date().toISOString();
     }
+    // Un día reabierto sigue "pendiente" hasta que lo decidan, y mientras
+    // tanto cada corrida automática del reloj vuelve a pasar por ACÁ (no por
+    // el bloque de arriba, que solo aplica la primera vez que deja de estar
+    // "pendiente"), pisando el registro con un "valor" nuevo que no traía
+    // estos campos — el día se quedaba bien en Pendientes, pero perdía el
+    // aviso de "📬 esto ya se había aprobado antes" en la siguiente
+    // sincronización (réplica exacta del fix en guardarFilasHorasExtra, app.js).
+    if (valor.ESTADO === "pendiente" && existente && existente.REABIERTO_POR_MARCA_NUEVA) {
+      valor.REABIERTO_POR_MARCA_NUEVA = true;
+      valor.REABIERTO_EN = existente.REABIERTO_EN;
+      valor.REABIERTO_HORAS_ANTERIORES = existente.REABIERTO_HORAS_ANTERIORES;
+      valor.REABIERTO_ESTADO_ANTERIOR = existente.REABIERTO_ESTADO_ANTERIOR;
+    }
     await guardarDocumento(key, valor);
     if (!empleado) sinMatch++;
     else if (existente) actualizadas++;

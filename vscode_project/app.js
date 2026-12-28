@@ -11340,6 +11340,21 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
       value.APROBADO_POR = "Sistema (día de salida)";
       value.FECHA_DECISION = new Date().toISOString();
     }
+    // Un día reabierto (ver REABIERTO_POR_MARCA_NUEVA más arriba) sigue
+    // "pendiente" hasta que alguien lo decida — y mientras tanto, cada corrida
+    // automática del reloj vuelve a pasar por ACÁ (no por el bloque de arriba,
+    // que solo aplica la primera vez que deja de estar "pendiente"), pisando
+    // el registro entero con un "value" nuevo que no traía estos campos. El
+    // día se quedaba bien en Pendientes, pero perdía el aviso de "📬 esto ya
+    // se había aprobado antes" en la siguiente sincronización (caso reportado
+    // de LOPEZ HERNANDEZ KELYN GABRIEL: los días seguían pendientes, pero ya
+    // no se notaba que habían sido aprobados y se reabrieron solos).
+    if (value.ESTADO === "pendiente" && existente && existente.REABIERTO_POR_MARCA_NUEVA){
+      value.REABIERTO_POR_MARCA_NUEVA = true;
+      value.REABIERTO_EN = existente.REABIERTO_EN;
+      value.REABIERTO_HORAS_ANTERIORES = existente.REABIERTO_HORAS_ANTERIORES;
+      value.REABIERTO_ESTADO_ANTERIOR = existente.REABIERTO_ESTADO_ANTERIOR;
+    }
     await window.storage.set(key, JSON.stringify(value), false);
     if (!info.EMPLEADO_KEY) sinMatch++;
     else if (existente) actualizadas++;
