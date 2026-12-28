@@ -10698,10 +10698,28 @@ function filasDesdeEventosMarcacion(eventos){
 
   const duracionMaximaHoras = pares => pares.reduce((max, [a, b]) => Math.max(max, (b.ts - a.ts) / 3600000), 0);
 
+  // Un par largo (> UMBRAL) por sí solo NO alcanza para sospechar que es el
+  // descanso entre dos turnos nocturnos mal emparejado: un turno real de un
+  // solo tirón de 12-13h (caso reportado: LOPEZ HERNANDEZ KELYN GABRIEL,
+  // cocina, entrada ~9:50am / salida ~10:30pm) también pasa de 12h y es
+  // perfectamente real — ahí el emparejado por fecha civil YA es correcto, y
+  // pasarse al cronológico solo revolvía entrada/salida entre días sin
+  // ninguna razón (terminaba emparejando la salida de un día con la entrada
+  // del día siguiente como si fuera un turno). La forma real del "descanso
+  // mal emparejado" (ver comentario de arriba) es más específica: SALE de
+  // madrugada (antes de HORA_LIMITE_SALIDA_MADRUGADA) y vuelve a ENTRAR en
+  // la noche — si el primer marcaje del par no es de madrugada, el par largo
+  // es un turno real, no el síntoma, y no se reintenta nada.
+  const HORA_LIMITE_SALIDA_MADRUGADA = 9; // "~6am" del comentario de arriba, con margen
+  const horaDeTs = ts => new Date(ts).getUTCHours(); // hora de pared como UTC, igual que minutosDiurnosYNocturnosEntre
+  const pareceDescansoMalEmparejado = pares => pares.some(([entrada, salida]) =>
+    (salida.ts - entrada.ts) / 3600000 > UMBRAL_TURNO_SOSPECHOSO_HORAS && horaDeTs(entrada.ts) < HORA_LIMITE_SALIDA_MADRUGADA
+  );
+
   Object.entries(porEmpleado).forEach(([codigo, info]) => {
     const civil = paresCiviles(info.marcas);
     let elegido = civil;
-    if (duracionMaximaHoras(civil.pares) > UMBRAL_TURNO_SOSPECHOSO_HORAS){
+    if (pareceDescansoMalEmparejado(civil.pares)){
       const cronologico = paresCronologicos(info.marcas);
       if (duracionMaximaHoras(cronologico.pares) < duracionMaximaHoras(civil.pares)) elegido = cronologico;
     }

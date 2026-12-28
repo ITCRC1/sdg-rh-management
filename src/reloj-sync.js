@@ -454,10 +454,23 @@ function filasDesdeEventosMarcacion(eventos) {
 
   const duracionMaximaHoras = (pares) => pares.reduce((max, [a, b]) => Math.max(max, (b.ts - a.ts) / 3600000), 0);
 
+  // Réplica exacta del fix en app.js: un par largo (> UMBRAL) por sí solo no
+  // alcanza para sospechar que es el descanso entre dos turnos nocturnos mal
+  // emparejado — un turno real de un solo tirón de 12-13h (caso reportado:
+  // LOPEZ HERNANDEZ KELYN GABRIEL, cocina) también pasa de 12h y ahí el
+  // emparejado por fecha civil YA es correcto. La forma real del "descanso
+  // mal emparejado" es más específica: SALE de madrugada (antes de
+  // HORA_LIMITE_SALIDA_MADRUGADA) y vuelve a ENTRAR en la noche.
+  const HORA_LIMITE_SALIDA_MADRUGADA = 9; // "~6am" del comentario de arriba, con margen
+  const horaDeTs = (ts) => new Date(ts).getUTCHours(); // hora de pared como UTC
+  const pareceDescansoMalEmparejado = (pares) => pares.some(([entrada, salida]) =>
+    (salida.ts - entrada.ts) / 3600000 > UMBRAL_TURNO_SOSPECHOSO_HORAS && horaDeTs(entrada.ts) < HORA_LIMITE_SALIDA_MADRUGADA
+  );
+
   Object.entries(porEmpleado).forEach(([codigo, info]) => {
     const civil = paresCiviles(info.marcas);
     let elegido = civil;
-    if (duracionMaximaHoras(civil.pares) > UMBRAL_TURNO_SOSPECHOSO_HORAS) {
+    if (pareceDescansoMalEmparejado(civil.pares)) {
       const cronologico = paresCronologicos(info.marcas);
       if (duracionMaximaHoras(cronologico.pares) < duracionMaximaHoras(civil.pares)) elegido = cronologico;
     }
