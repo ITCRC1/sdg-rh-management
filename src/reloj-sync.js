@@ -630,8 +630,14 @@ async function guardarFilas(filas, porKey, puestoPorKey, nombreArchivo, diasSale
       const detalleFresco = huboMarcasFrescas ? marcasComoTexto(marcas) : "";
       const huboCambioReal = huboMarcasFrescas && normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
       const esDiaDeAusenciaDecidido = !!existente.TIPO_DIA && existente.TIPO_DIA !== "laboral";
+      // Réplica exacta del fix en app.js: si jefatura/gerencia YA corrigió el
+      // número a mano (distinto de HORAS_EXTRA_SISTEMA, el valor calculado al
+      // sincronizar), esa decisión tampoco se pisa sola con el reabierto
+      // automático — se queda con el aviso manual de siempre.
+      const sistemaAlDecidir = Number(existente.HORAS_EXTRA_SISTEMA);
+      const tuvoCorreccionManual = !esDiaDeAusenciaDecidido && !isNaN(sistemaAlDecidir) && sistemaAlDecidir !== Number(existente.HORAS_EXTRA || 0);
 
-      if (huboCambioReal && esDiaDeAusenciaDecidido) {
+      if (huboCambioReal && (esDiaDeAusenciaDecidido || tuvoCorreccionManual)) {
         omitidas++;
         if (existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco) {
           try {

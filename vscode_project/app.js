@@ -11263,8 +11263,20 @@ async function guardarFilasHorasExtra(rows, nombreArchivo){
       const detalleFresco = huboMarcasFrescas ? marcasComoTexto(info.MARCAS) : "";
       const huboCambioReal = huboMarcasFrescas && normalizarTextoMarcasComparable(detalleFresco) !== normalizarTextoMarcasComparable(marcasComoTexto(existente.MARCAS));
       const esDiaDeAusenciaDecidido = !!existente.TIPO_DIA && existente.TIPO_DIA !== "laboral";
+      // Si jefatura/gerencia YA corrigió el número a mano (lo subió o bajó
+      // del valor que el sistema calculó al sincronizar — ver
+      // HORAS_EXTRA_SISTEMA/requiereMotivoHorasExtra — con su motivo
+      // justificado), esa decisión tampoco se pisa sola: reabrir
+      // automáticamente descartaría en silencio una corrección humana ya
+      // investigada (a pedido del usuario, tras ver aprobaciones ya
+      // corregidas regresar solas a Pendientes sin ninguna razón real). Se
+      // mantiene el aviso manual de siempre en ese caso, nunca el reabierto
+      // automático — jefatura decide de nuevo si hace falta, en vez de que
+      // se le borre la corrección sin avisar.
+      const sistemaAlDecidir = Number(existente.HORAS_EXTRA_SISTEMA);
+      const tuvoCorreccionManual = !esDiaDeAusenciaDecidido && !isNaN(sistemaAlDecidir) && sistemaAlDecidir !== Number(existente.HORAS_EXTRA || 0);
 
-      if (huboCambioReal && esDiaDeAusenciaDecidido){
+      if (huboCambioReal && (esDiaDeAusenciaDecidido || tuvoCorreccionManual)){
         omitidas++;
         if (existente.ALERTA_MARCAS_NUEVAS_DETALLE !== detalleFresco){
           try{
