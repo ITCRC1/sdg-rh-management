@@ -4540,6 +4540,29 @@ async function buildContratosPorCedulaIndex(){
   contratosPorCedulaCache = index;
   return index;
 }
+
+// Cédula -> datos de empleados ARCHIVADOS (despido/renuncia/etc.), para que
+// la lista de Contratos pueda ocultar automáticamente los suyos (ver
+// renderContractsList/renderContratosArchivadosList) sin tener que marcar
+// nada a mano cada vez que alguien se archiva: se recalcula leyendo
+// Empleados tal cual está en ese momento, así que si a alguien se le
+// reactiva la ficha (ARCHIVADO vuelve a false) su contrato reaparece solo.
+async function mapaCedulasEmpleadosArchivados(){
+  const res = await window.storage.list(CATALOGS.empleados.prefix, false);
+  const keys = (res && res.keys) ? res.keys : [];
+  const mapa = new Map();
+  await Promise.all(keys.map(async k => {
+    try{
+      const r = await window.storage.get(k, false);
+      const e = r && r.value ? JSON.parse(r.value) : {};
+      const ced = (e.IDENTIFICACION_EMP || "").trim();
+      if (e.ARCHIVADO && ced){
+        mapa.set(ced, { nombre: nombreCompletoEmpleado(e), fechaArchivo: e.FECHA_PROCESO_ARCHIVO || "" });
+      }
+    }catch(err){ /* skip unreadable */ }
+  }));
+  return mapa;
+}
 async function renderCatalogTab(type){
   const cfg = CATALOGS[type];
   const panel = document.getElementById(type + "-panel");
@@ -5419,7 +5442,7 @@ function showTab(which){
   if (which === "constancia") renderConstancia();
   if (which === "recomendacion") renderRecomendacion();
   if (which === "inicio") renderInicio();
-  if (which === "contracts"){ renderSolicitudesList(); renderContractsList(); }
+  if (which === "contracts"){ renderSolicitudesList(); renderContractsList(); renderContratosArchivadosList(); }
   if (which === "empresas") renderCatalogTab("empresas");
   if (which === "puestos") renderCatalogTab("puestos");
   if (which === "propiedades") renderCatalogTab("propiedades");
@@ -16533,11 +16556,19 @@ async function renderContractsList(){
           key: k, name: k.replace("contrato:", ""), puesto: d.PUESTO || "", empresa: d.EMPRESA || "",
           updatedAt: d._updatedAt || "", vencimiento: estadoVencimiento(d), completo: !!completo,
           docFirma: docPorClaveOrigen[k] || (d.IDENTIFICACION ? docPorCedula[d.IDENTIFICACION] : null) || null,
+          identificacion: (d.IDENTIFICACION || "").trim(),
         };
       }catch(e){
-        return { key: k, name: k.replace("contrato:", ""), puesto: "", empresa: "", updatedAt: "", vencimiento: null, completo: false, docFirma: null };
+        return { key: k, name: k.replace("contrato:", ""), puesto: "", empresa: "", updatedAt: "", vencimiento: null, completo: false, docFirma: null, identificacion: "" };
       }
     }));
+    // Los de personas ya archivadas no se muestran acá — pasan a su propia
+    // sección aparte (ver renderContratosArchivadosList), para que la lista
+    // principal solo tenga contratos de gente activa.
+    const cedulasArchivadas = await mapaCedulasEmpleadosArchivados();
+    const totalAntesDeArchivados = items.length;
+    items = items.filter(it => !it.identificacion || !cedulasArchivadas.has(it.identificacion));
+    const ocultosPorArchivado = totalAntesDeArchivados - items.length;
     if (contractsSearchTerm){
       items = items.filter(it =>
         it.name.toLowerCase().includes(contractsSearchTerm) ||
@@ -16558,11 +16589,14 @@ async function renderContractsList(){
         <option value="nombre" ${contractsSortMode === "nombre" ? "selected" : ""}>🔤 Nombre (A-Z)</option>
       </select>
     </div>`;
+    const avisoArchivados = ocultosPorArchivado
+      ? `<div class="hint" style="margin-bottom:10px;">🗄️ ${ocultosPorArchivado} contrato(s) de persona(s) ya archivada(s) no se muestran acá — revísalos en "Contratos de personas archivadas", más abajo.</div>`
+      : "";
     if (items.length === 0){
-      listEl.innerHTML = searchBar + `<div class="empty-state">Sin resultados para “${escapeHtml(contractsSearchTerm)}”.</div>`;
+      listEl.innerHTML = searchBar + avisoArchivados + `<div class="empty-state">Sin resultados para “${escapeHtml(contractsSearchTerm)}”.</div>`;
       return;
     }
-    listEl.innerHTML = searchBar + items.map(it => {
+    listEl.innerHTML = searchBar + avisoArchivados + items.map(it => {
       const meta = [it.puesto, it.empresa].filter(Boolean).join(" · ");
       const fecha = it.updatedAt ? `Última actualización: ${fmtFecha(it.updatedAt)}` : "";
       const venc = it.vencimiento ? `<span class="${it.vencimiento.clase}">⚠️ ${it.vencimiento.texto}</span>` : "";
@@ -16590,6 +16624,59 @@ async function renderContractsList(){
   }
 }
 
+// Sección aparte (colapsada por defecto) con los contratos cuyo dueño ya
+// está archivado — el "emparejador" pedido: cruza Empleados archivados
+// contra Contratos por cédula (mismo cruce que mapaCedulasEmpleadosArchivados)
+// para que RH los revise con calma y borre los que ya no hagan falta, uno por
+// uno, con el mismo botón "Eliminar" (con confirmación y deshacer) que usa la
+// lista principal — no se borra nada solo por archivar a alguien.
+async function renderContratosArchivadosList(){
+  const el = document.getElementById("contratos-archivados-list");
+  if (!el) return;
+  try{
+    const [cedulasArchivadas, res] = await Promise.all([
+      mapaCedulasEmpleadosArchivados(),
+      window.storage.list("contrato:", false),
+    ]);
+    const keys = (res && res.keys) ? res.keys : [];
+    const items = (await Promise.all(keys.map(async k => {
+      try{
+        const r = await window.storage.get(k, false);
+        const d = r && r.value ? JSON.parse(r.value) : {};
+        const ced = (d.IDENTIFICACION || "").trim();
+        if (!ced || !cedulasArchivadas.has(ced)) return null;
+        return {
+          key: k, name: k.replace("contrato:", ""), puesto: d.PUESTO || "", empresa: d.EMPRESA || "",
+          empleadoArchivado: cedulasArchivadas.get(ced),
+        };
+      }catch(e){ return null; }
+    }))).filter(Boolean);
+    if (!items.length){ el.innerHTML = ""; return; }
+    items.sort((a, b) => a.name.localeCompare(b.name, "es"));
+    el.innerHTML = `<details class="section-card" style="border-color:#B0534A; margin-top:16px;">
+      <summary style="cursor:pointer; padding:10px 14px; font-weight:700; color:var(--navy-deep);">🗄️ Contratos de personas archivadas (${items.length}) — revisar y eliminar los que ya no se ocupen</summary>
+      <div class="section-body">
+        <p class="hint" style="margin:0 0 10px;">Se emparejan por cédula contra Empleados archivados. No se borran solos: revisá cada uno y usá "Eliminar" (tiene confirmación y se puede deshacer justo después).</p>
+        ${items.map(it => {
+          const meta = [it.puesto, it.empresa].filter(Boolean).join(" · ");
+          const keyEsc = it.key.replace(/'/g, "\\'");
+          return `<div class="contract-card">
+            <div class="info">
+              <div class="name">${escapeHtml(it.name)}</div>
+              ${meta ? `<div class="meta">${escapeHtml(meta)}</div>` : ""}
+              <div class="meta" style="font-size:10.5px;">Ficha archivada: ${escapeHtml(it.empleadoArchivado.nombre)}${it.empleadoArchivado.fechaArchivo ? ` · ${fmtFechaSimple(it.empleadoArchivado.fechaArchivo)}` : ""}</div>
+            </div>
+            <div class="actions">
+              <button onclick="openContract('${keyEsc}')">Abrir</button>
+              <button onclick="descargarContrato('${keyEsc}')">Descargar</button>
+              <button class="del" onclick="deleteContract('${keyEsc}')">Eliminar</button>
+            </div>
+          </div>`;
+        }).join("")}
+      </div>
+    </details>`;
+  }catch(e){ el.innerHTML = ""; }
+}
 
 // ---------- PDF download with a clean, contract-specific suggested filename ----------
 // A web page can't choose the destination folder (the browser controls that for
@@ -29454,9 +29541,11 @@ async function deleteContract(key){
     await window.storage.delete(key, false);
     if (currentKey === key){ currentKey = null; currentEmpKeyForContract = null; updateUpdateBtn(); }
     renderContractsList();
+    renderContratosArchivadosList();
     statusMsg("Contrato “" + name + "” eliminado.", true, backup ? async function(){
       await window.storage.set(key, backup, false);
       renderContractsList();
+      renderContratosArchivadosList();
       statusMsg("Se restauró “" + name + "”.");
     } : null);
   }catch(e){
